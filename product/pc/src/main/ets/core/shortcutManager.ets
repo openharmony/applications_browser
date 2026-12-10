@@ -6,13 +6,11 @@ import { Tab, TabId } from './types';
 export type BrowserShortcutCommand =
   'new_tab' |
   'new_window' |
-  'new_private_window' |
+  'new_private_tab' |
   'close_tab' |
   'close_window' |
   'next_tab' |
   'prev_tab' |
-  'move_tab_left' |
-  'move_tab_right' |
   'select_tab' |
   'restore_tab' |
   'focus_address_bar' |
@@ -39,8 +37,7 @@ export type BrowserShortcutCommand =
   'save_page' |
   'view_source' |
   'open_file' |
-  'open_tab_search' |
-  'open_address_new_tab';
+  'open_tab_search';
 
 export interface BrowserShortcutAction {
   command: BrowserShortcutCommand;
@@ -48,12 +45,7 @@ export interface BrowserShortcutAction {
 }
 
 export class ShortcutManager {
-  resolve(
-    event: KeyEvent,
-    tabs: Tab[],
-    activeTabId: string,
-    addressEditing: boolean = false,
-  ): BrowserShortcutAction | null {
+  resolve(event: KeyEvent, tabs: Tab[], activeTabId: string): BrowserShortcutAction | null {
     return this.resolveInput(
       event.type === KeyType.Down,
       event.keyCode,
@@ -62,7 +54,6 @@ export class ShortcutManager {
       this.isShiftPressed(event),
       tabs,
       activeTabId,
-      addressEditing,
     );
   }
 
@@ -74,7 +65,6 @@ export class ShortcutManager {
     shiftPressed: boolean,
     tabs: Tab[],
     activeTabId: string,
-    addressEditing: boolean = false,
   ): BrowserShortcutAction | null {
     if (!isKeyDown) {
       return null;
@@ -97,10 +87,6 @@ export class ShortcutManager {
     }
 
     if (altPressed && !ctrlPressed) {
-      if (addressEditing && (keyCode === KeyCode.KEYCODE_ENTER ||
-        keyCode === KeyCode.KEYCODE_NUMPAD_ENTER)) {
-        return { command: 'open_address_new_tab' };
-      }
       if (keyCode === KeyCode.KEYCODE_D) {
         return { command: 'focus_address_bar' };
       }
@@ -124,16 +110,6 @@ export class ShortcutManager {
       return { command: ctrlPressed || shiftPressed ? 'reload_tab_ignore_cache' : 'reload_tab' };
     }
 
-    // Chrome 约定：Ctrl+Shift+PageUp/PageDown 调整当前标签页位置。
-    // 必须在普通 PageUp/PageDown 切换标签前处理，避免被识别成切换操作。
-    if (shiftPressed && (keyCode === KeyCode.KEYCODE_PAGE_UP ||
-      keyCode === KeyCode.KEYCODE_PAGE_DOWN)) {
-      return {
-        command: keyCode === KeyCode.KEYCODE_PAGE_UP ? 'move_tab_left' : 'move_tab_right',
-        targetTabId: (tabs.find(tab => String(tab.id) === activeTabId)?.id),
-      };
-    }
-
     if (keyCode === KeyCode.KEYCODE_T) {
       if (shiftPressed) {
         return { command: 'restore_tab' };
@@ -142,8 +118,9 @@ export class ShortcutManager {
     }
 
     if (keyCode === KeyCode.KEYCODE_N) {
+      // 暂时预留，后期完善：Ctrl+Shift+N 无痕窗口快捷键暂不开放。
       if (shiftPressed) {
-        return { command: 'new_private_window' };
+        return null;
       }
       return { command: 'new_window' };
     }

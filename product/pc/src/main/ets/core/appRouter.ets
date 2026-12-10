@@ -4,7 +4,6 @@ export type AppRoute = 'browser' | 'settings' | 'downloads' | 'bookmarks' | 'his
 
 export class AppRouter {
   public static readonly browser: AppRoute = 'browser';
-  public static readonly settingsUrl: string = 'browser://settings';
   public static readonly settings: AppRoute = 'settings';
   public static readonly downloads: AppRoute = 'downloads';
   public static readonly bookmarks: AppRoute = 'bookmarks';
