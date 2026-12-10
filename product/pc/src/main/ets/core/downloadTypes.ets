@@ -64,7 +64,6 @@ export interface DownloadTaskQuery {
   filter?: DownloadTaskFilter;
   keyword?: string;
   includePrivate?: boolean;
-  privateOnly?: boolean;
 }
 
 export interface DownloadTaskUpdate {
@@ -373,10 +372,7 @@ export function compareDownloadTasksByCreatedAtDesc(left: DownloadTask, right: D
 }
 
 export function matchesDownloadTask(task: DownloadTask, query?: DownloadTaskQuery): boolean {
-  if (query?.privateOnly === true && !task.isPrivate) {
-    return false;
-  }
-  if (task.isPrivate && query?.privateOnly !== true && query?.includePrivate !== true) {
+  if (task.isPrivate && query?.includePrivate !== true) {
     return false;
   }
 

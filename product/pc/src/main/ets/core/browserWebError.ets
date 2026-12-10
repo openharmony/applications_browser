@@ -62,8 +62,8 @@ function getHttpMessage(statusCode: number, detail: string): string {
 export function createBrowserWebError(input: BrowserWebErrorInput): BrowserWebErrorState {
   const detail = normalizeErrorDetail(input.detail);
   const statusCode = input.statusCode ?? 0;
-  let title = '无法访问此页面';
-  let message = '无法连接到此网站。请检查网络连接、代理设置或网址是否正确。';
+  let title = '无法访问此网站';
+  let message = detail.length > 0 ? detail : '请检查网络连接，然后重试。';
   let errorCode = (input.errorCode ?? '').trim();
   let retryable = true;
 

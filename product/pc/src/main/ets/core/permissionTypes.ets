@@ -19,8 +19,6 @@ export interface SitePermissionRequestMetadata {
   siteTitle?: string;
   tabId?: string;
   isPrivate?: boolean;
-  ownerWindowName?: string;
-  sourceWindowName?: string;
 }
 
 export interface SitePermissionRequestDraft {
@@ -97,24 +95,6 @@ export function extractSiteOriginFromUrl(url: string): string {
   return normalizeSiteOrigin(normalizedUrl);
 }
 
-/**
- * 判断网站是否处于浏览器可授予敏感权限的安全上下文。
- * HTTPS 是标准安全来源；本机开发地址按浏览器约定允许 HTTP 回环地址。
- */
-export function isSecureSiteOrigin(origin: string): boolean {
-  const normalized = normalizeSiteOrigin(origin);
-  if (/^https:\/\/[^/?#]+$/i.test(normalized)) {
-    return true;
-  }
-  return /^http:\/\/(?:localhost|(?:[a-z0-9-]+\.)+localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i
-    .test(normalized);
-}
-
-/** 当前 PC 端已经接入运行时回调的网站权限类型。 */
-export function isRuntimeManagedSitePermissionType(permissionType: SitePermissionType): boolean {
-  return permissionType === 'camera' || permissionType === 'microphone' || permissionType === 'location';
-}
-
 export function buildSitePermissionRequestKey(origin: string, permissionType: SitePermissionType): string {
   return `${normalizeSiteOrigin(origin)}::${permissionType}`;
 }
@@ -179,10 +159,9 @@ export function mapProtectedResourceToSitePermissionType(resource: string): Site
 
 export function createSitePermissionRequest(draft: SitePermissionRequestDraft): SitePermissionRequest {
   const requestedAt = draft.requestedAt !== undefined ? draft.requestedAt : Date.now();
-  sitePermissionRequestSequence += 1;
   const requestId = draft.requestId !== undefined && draft.requestId.trim().length > 0
     ? draft.requestId.trim()
-    : `${draft.permissionType}:${requestedAt}:${sitePermissionRequestSequence}`;
+    : `${draft.permissionType}:${requestedAt}`;
   const origin = normalizeSiteOrigin(draft.origin);
   const title = draft.title !== undefined && draft.title.trim().length > 0
     ? draft.title.trim()
@@ -204,5 +183,3 @@ export function createSitePermissionRequest(draft: SitePermissionRequestDraft): 
     metadata: draft.metadata,
   };
 }
-
-let sitePermissionRequestSequence: number = 0;
