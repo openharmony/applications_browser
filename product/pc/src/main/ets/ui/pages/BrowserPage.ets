@@ -557,77 +557,345 @@ export struct BrowserPage {
     { id: 'mobile', label: '手机版 UA' },
   ];
 
-  private getResolvedMainMenuItems(): BrowserMenuItem[] { throw new Error('Pending patch implementation'); }
+  private getResolvedMainMenuItems(): BrowserMenuItem[] {
+    return this.mainMenuItems.map((item: BrowserMenuItem) => {
+      if (item.id === 'zoom') {
+        const resolvedItem: BrowserMenuItem = {
+          id: item.id,
+          label: item.label,
+          leadingIcon: item.leadingIcon,
+          leadingIconResource: item.leadingIconResource,
+          shortcut: item.shortcut,
+          disabled: item.disabled,
+          checked: item.checked,
+          danger: item.danger,
+          dividerBefore: item.dividerBefore,
+          hoverHighlightDisabled: item.hoverHighlightDisabled,
+          showArrow: item.showArrow,
+          trailingText: item.trailingText,
+          kind: item.kind,
+          zoomPercent: this.pageZoomPercent,
+        };
+        return resolvedItem;
+      }
+      return item;
+    });
+  }
 
-  private getResolvedBookmarksSubMenuItems(): BrowserMenuItem[] { throw new Error('Pending patch implementation'); }
+  private getResolvedBookmarksSubMenuItems(): BrowserMenuItem[] {
+    return this.bookmarksSubMenuItems.map((item: BrowserMenuItem) => {
+      if (item.id === 'toggle_page_bookmark') {
+        const resolvedItem: BrowserMenuItem = {
+          id: item.id,
+          label: this.currentPageBookmarked ? '取消收藏当前页面' : '收藏当前页面',
+          checked: this.currentPageBookmarked,
+          disabled: !this.canToggleCurrentPageBookmark(),
+        };
+        return resolvedItem;
+      }
+      if (item.id === 'show_bookmark_bar') {
+        const resolvedItem: BrowserMenuItem = {
+          id: item.id,
+          label: item.label,
+          checked: this.showBookmarkBar,
+        };
+        return resolvedItem;
+      }
+      return item;
+    });
+  }
 
-  private getBookmarksSubMenuState(): BrowserSubMenuState { throw new Error('Pending patch implementation'); }
+  private getBookmarksSubMenuState(): BrowserSubMenuState {
+    return {
+      visible: this.showBookmarksSubMenu && !this.showUaSubMenu,
+      items: this.getResolvedBookmarksSubMenuItems(),
+      activeItemId: this.bookmarksSubMenuActiveItemId,
+      anchorX: this.bookmarksSubMenuOffsetX,
+      anchorY: this.bookmarksSubMenuOffsetY,
+      menuWidth: 220,
+    };
+  }
 
-  private getResolvedUaSubMenuItems(): BrowserMenuItem[] { throw new Error('Pending patch implementation'); }
+  private getResolvedUaSubMenuItems(): BrowserMenuItem[] {
+    return this.uaSubMenuItems.map((item: BrowserMenuItem) => {
+      const resolvedItem: BrowserMenuItem = {
+        id: item.id,
+        label: item.label,
+        checked: this.selectedUaMode === item.id,
+      };
+      return resolvedItem;
+    });
+  }
 
-  private getUaSubMenuState(): BrowserSubMenuState { throw new Error('Pending patch implementation'); }
+  private getUaSubMenuState(): BrowserSubMenuState {
+    return {
+      visible: this.showUaSubMenu,
+      items: this.getResolvedUaSubMenuItems(),
+      activeItemId: this.uaSubMenuActiveItemId,
+      anchorX: this.uaSubMenuOffsetX,
+      anchorY: this.uaSubMenuOffsetY,
+      menuWidth: 220,
+    };
+  }
 
-  private getActiveMainMenuSubMenuState(): BrowserSubMenuState { throw new Error('Pending patch implementation'); }
+  private getActiveMainMenuSubMenuState(): BrowserSubMenuState {
+    if (this.showUaSubMenu) {
+      return this.getUaSubMenuState();
+    }
+    if (this.showBookmarksSubMenu) {
+      return this.getBookmarksSubMenuState();
+    }
+    return EMPTY_BROWSER_SUB_MENU_STATE;
+  }
 
-  private shouldCloseTransientOverlays(): boolean { throw new Error('Pending patch implementation'); }
+  private shouldCloseTransientOverlays(): boolean {
+    return this.showContextMenu || this.showTabContextMenu || this.showBookmarkContextMenu ||
+      this.bookmarkFolderMenuItems.length > 0 || this.showBookmarkRenameDialog ||
+      this.showBookmarkDeleteDialog || this.showMainMenu ||
+      this.showBookmarkEditDialog ||
+      this.showFindPanel || this.showTabSearch ||
+      this.showAddressSuggestions || this.isAddressEditing || this.showJavaScriptDialog;
+  }
 
-  private closeTransientOverlays(): void { throw new Error('Pending patch implementation'); }
+  private closeTransientOverlays(): void {
+    if (this.showBookmarkEditDialog) {
+      this.closeBookmarkEditDialog();
+    }
+    if (this.showContextMenu) {
+      this.closeContextMenu();
+    }
+    if (this.showTabContextMenu) {
+      this.closeTabContextMenu();
+    }
+    if (this.showBookmarkContextMenu) {
+      this.closeBookmarkContextMenu();
+    }
+    if (this.bookmarkFolderMenuItems.length > 0) {
+      this.closeBookmarkFolderMenu();
+    }
+    if (this.showBookmarkRenameDialog) {
+      this.cancelBookmarkRename();
+    }
+    if (this.showBookmarkDeleteDialog) {
+      this.cancelBookmarkDelete();
+    }
+    if (this.showMainMenu) {
+      this.closeMainMenu();
+    }
+    if (this.showFindPanel) {
+      this.closeFindPanel();
+    }
+    if (this.showTabSearch) {
+      this.closeTabSearch();
+    }
+    if (this.showAddressSuggestions || this.isAddressEditing) {
+      this.cancelAddressEditing();
+    }
+    if (this.showJavaScriptDialog) {
+      this.resolveJavaScriptDialog(false);
+    }
+  }
 
-  private navigateToRoute(nextRoute: AppRoute): void { throw new Error('Pending patch implementation'); }
+  private navigateToRoute(nextRoute: AppRoute): void {
+    this.closeTransientOverlays();
+    // Keep legacy standalone routes as compatibility aliases, but canonicalize
+    // them to the settings shell so no entry can accidentally cover the
+    // browser toolbar or create a second full-screen settings implementation.
+    if (nextRoute === AppRouter.downloads) {
+      this.settingsSectionId = 'download-manager';
+      this.route = AppRouter.settings;
+      return;
+    }
+    if (nextRoute === AppRouter.bookmarks) {
+      this.settingsSectionId = 'bookmarks-manager';
+      this.route = AppRouter.settings;
+      return;
+    }
+    if (nextRoute === AppRouter.history) {
+      this.settingsSectionId = 'history';
+      this.route = AppRouter.settings;
+      return;
+    }
+    this.route = nextRoute;
+  }
 
-  private normalizeEmbeddedSettingsRoute(): void { throw new Error('Pending patch implementation'); }
+  private normalizeEmbeddedSettingsRoute(): void {
+    if (this.route === AppRouter.downloads) {
+      this.settingsSectionId = 'download-manager';
+      this.route = AppRouter.settings;
+    } else if (this.route === AppRouter.bookmarks) {
+      this.settingsSectionId = 'bookmarks-manager';
+      this.route = AppRouter.settings;
+    } else if (this.route === AppRouter.history) {
+      this.settingsSectionId = 'history';
+      this.route = AppRouter.settings;
+    }
+  }
 
   /** 设置相关页面覆盖内容区时，顶部壳始终保留标签栏、地址栏和书签栏。 */
-  private isSettingsRouteActive(): boolean { throw new Error('Pending patch implementation'); }
+  private isSettingsRouteActive(): boolean {
+    return this.route === AppRouter.settings || this.route === AppRouter.downloads ||
+      this.route === AppRouter.bookmarks || this.route === AppRouter.history;
+  }
 
-  private getSettingsSectionForRoute(): string { throw new Error('Pending patch implementation'); }
+  private getSettingsSectionForRoute(): string {
+    if (this.route === AppRouter.downloads) {
+      return 'download-manager';
+    }
+    if (this.route === AppRouter.bookmarks) {
+      return 'bookmarks-manager';
+    }
+    if (this.route === AppRouter.history) {
+      return 'history';
+    }
+    return this.settingsSectionId;
+  }
 
   /**
    * 顶部壳发起的导航会改变内容区，设置页必须先让出内容区，
    * 否则用户按了返回/刷新/地址栏跳转却看不到任何结果。
    */
-  private exitSettingsOverlayForNavigation(): void { throw new Error('Pending patch implementation'); }
+  private exitSettingsOverlayForNavigation(): void {
+    if (this.isSettingsRouteActive()) {
+      this.route = AppRouter.browser;
+    }
+  }
 
   /** Opens the single bookmarks manager hosted by the Settings shell. */
-  private openBookmarksManager(): void { throw new Error('Pending patch implementation'); }
+  private openBookmarksManager(): void {
+    this.settingsSectionId = 'bookmarks-manager';
+    this.navigateToRoute(AppRouter.settings);
+  }
 
   /** Opens the unified downloads list hosted by the Settings shell. */
-  private openDownloadsManager(): void { throw new Error('Pending patch implementation'); }
+  private openDownloadsManager(): void {
+    this.settingsSectionId = 'download-manager';
+    this.navigateToRoute(AppRouter.settings);
+  }
 
   /** Opens the history list hosted by the Settings shell. */
-  private openHistoryManager(): void { throw new Error('Pending patch implementation'); }
+  private openHistoryManager(): void {
+    this.settingsSectionId = 'history';
+    this.navigateToRoute(AppRouter.settings);
+  }
 
-  private updateMainMenuLayout(width: number, height: number): void { throw new Error('Pending patch implementation'); }
+  private updateMainMenuLayout(width: number, height: number): void {
+    if (width > 0) {
+      this.viewportWidth = width;
+    }
+    if (height > 0) {
+      this.viewportHeight = height;
+    }
+    if (this.showBookmarksSubMenu) {
+      this.updateBookmarksSubMenuAnchor();
+    }
+    if (this.showUaSubMenu) {
+      this.updateUaSubMenuAnchor();
+    }
+  }
 
-  private getMainMenuRightInset(): number { throw new Error('Pending patch implementation'); }
+  private getMainMenuRightInset(): number {
+    return 12;
+  }
 
-  private getResolvedMainMenuWidth(): number { throw new Error('Pending patch implementation'); }
+  private getResolvedMainMenuWidth(): number {
+    const availableWidth = this.viewportWidth - this.getMainMenuRightInset() - 24;
+    const fallbackWidth = Math.max(160, this.viewportWidth - 24);
+    return Math.min(this.mainMenuWidth, Math.max(160, Math.min(availableWidth, fallbackWidth)));
+  }
 
-  private getMainMenuAnchorX(): number { throw new Error('Pending patch implementation'); }
+  private getMainMenuAnchorX(): number {
+    return Math.max(12, this.viewportWidth - this.getResolvedMainMenuWidth() - this.getMainMenuRightInset());
+  }
 
-  private getMainMenuAnchorY(): number { throw new Error('Pending patch implementation'); }
+  private getMainMenuAnchorY(): number {
+    return 84;
+  }
 
-  private getFindPanelAnchorX(): number { throw new Error('Pending patch implementation'); }
+  private getFindPanelAnchorX(): number {
+    return Math.max(12, this.viewportWidth - this.getFindPanelWidth() - 12);
+  }
 
-  private getFindPanelAnchorY(): number { throw new Error('Pending patch implementation'); }
+  private getFindPanelAnchorY(): number {
+    return 84;
+  }
 
-  private getFindPanelWidth(): number { throw new Error('Pending patch implementation'); }
+  private getFindPanelWidth(): number {
+    return Math.min(320, Math.max(220, this.viewportWidth - 24));
+  }
 
-  private getAddressSuggestionMaxHeight(): number { throw new Error('Pending patch implementation'); }
+  private getAddressSuggestionMaxHeight(): number {
+    return Math.max(120, Math.min(360, this.viewportHeight - 132));
+  }
 
-  private getPermissionDialogWidth(): number { throw new Error('Pending patch implementation'); }
+  private getPermissionDialogWidth(): number {
+    return Math.min(360, Math.max(260, this.viewportWidth - 48));
+  }
 
-  private getMainMenuMaxHeight(): number { throw new Error('Pending patch implementation'); }
+  private getMainMenuMaxHeight(): number {
+    return Math.max(96, this.viewportHeight - this.getMainMenuAnchorY() - 16);
+  }
 
-  private getSubMenuMaxHeight(): number { throw new Error('Pending patch implementation'); }
+  private getSubMenuMaxHeight(): number {
+    return Math.max(96, this.viewportHeight - this.getMainMenuAnchorY() - 16);
+  }
 
-  private getSubMenuOffsetX(subMenuWidth: number): number { throw new Error('Pending patch implementation'); }
+  private getSubMenuOffsetX(subMenuWidth: number): number {
+    const gap = 8;
+    const menuAnchorX = this.getMainMenuAnchorX();
+    const menuWidth = this.getResolvedMainMenuWidth();
+    const leftOffset = -(subMenuWidth + gap);
+    const rightOffset = menuWidth + gap;
+    const leftSpace = menuAnchorX - 12;
+    const rightSpace = this.viewportWidth - menuAnchorX - menuWidth - 12;
 
-  private updateBookmarksSubMenuAnchor(): void { throw new Error('Pending patch implementation'); }
+    if (leftSpace >= subMenuWidth + gap) {
+      return leftOffset;
+    }
+    if (rightSpace >= subMenuWidth + gap) {
+      return rightOffset;
+    }
 
-  private updateUaSubMenuAnchor(): void { throw new Error('Pending patch implementation'); }
+    const minOffset = 12 - menuAnchorX;
+    const maxOffset = this.viewportWidth - menuAnchorX - subMenuWidth - 12;
+    return Math.max(minOffset, Math.min(rightOffset, maxOffset));
+  }
 
-  private getMainMenuItemOffsetY(itemId: string): number { throw new Error('Pending patch implementation'); }
+  private updateBookmarksSubMenuAnchor(): void {
+    const subMenuWidth = 220;
+    this.bookmarksSubMenuOffsetX = this.getSubMenuOffsetX(subMenuWidth);
+
+    const preferredTop = this.getMainMenuItemOffsetY('bookmarks');
+    const subMenuHeight = this.getResolvedBookmarksSubMenuItems().length * 42 + 16;
+    const maxTop = Math.max(0, this.getMainMenuMaxHeight() - Math.min(subMenuHeight, this.getSubMenuMaxHeight()));
+    this.bookmarksSubMenuOffsetY = preferredTop > maxTop ? maxTop : preferredTop;
+  }
+
+  private updateUaSubMenuAnchor(): void {
+    const subMenuWidth = 220;
+    this.uaSubMenuOffsetX = this.getSubMenuOffsetX(subMenuWidth);
+
+    const preferredTop = this.getMainMenuItemOffsetY('ua');
+    const subMenuHeight = this.getResolvedUaSubMenuItems().length * 42 + 16;
+    const maxTop = Math.max(0, this.getMainMenuMaxHeight() - Math.min(subMenuHeight, this.getSubMenuMaxHeight()));
+    this.uaSubMenuOffsetY = preferredTop > maxTop ? maxTop : preferredTop;
+  }
+
+  private getMainMenuItemOffsetY(itemId: string): number {
+    let offsetY = 0;
+    const items = this.getResolvedMainMenuItems();
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      if (item.dividerBefore) {
+        offsetY += 11;
+      }
+      if (item.id === itemId) {
+        return offsetY;
+      }
+      offsetY += item.kind === 'zoom' ? 52 : 44;
+    }
+    return 0;
+  }
 
   // 拖拽重排/移入期间同步抑制 notify 引发的文件夹菜单关闭（notify 是同步回调）。
   private suppressBookmarkFolderMenuClose: boolean = false;
@@ -653,49 +921,320 @@ export struct BrowserPage {
     }
   }
 
-  private refreshBookmarkBarItems(): void { throw new Error('Pending patch implementation'); }
+  private refreshBookmarkBarItems(): void {
+    // Keep folders in the same ordered root list as bookmarks. The bar is a
+    // projection of BookmarkManager rather than a second, flattened store.
+    this.bookmarkBarItems = this.bookmarkManager.listBookmarksByParent(BookmarkManager.ROOT_FOLDER_ID);
+  }
 
-  private getBookmarkBarContextMenuItems(bookmark: BookmarkItem | null): BrowserContextMenuItem[] { throw new Error('Pending patch implementation'); }
+  private getBookmarkBarContextMenuItems(bookmark: BookmarkItem | null): BrowserContextMenuItem[] {
+    if (!bookmark) {
+      return [
+        { id: 'open_manager', label: '书签管理器', leadingIcon: '▤' },
+        { id: 'toggle_bar', label: this.showBookmarkBar ? '隐藏书签栏' : '显示书签栏', leadingIcon: '▤' },
+      ];
+    }
+    if (bookmark.isFolder) {
+      return [
+        { id: 'open_folder', label: '打开文件夹', leadingIcon: '□' },
+        { id: 'rename', label: '重命名', leadingIcon: '✎' },
+        { id: 'delete', label: '删除文件夹', leadingIcon: '⌫', dividerBefore: true },
+        { id: 'open_manager', label: '书签管理器', leadingIcon: '▤' },
+        { id: 'toggle_bar', label: this.showBookmarkBar ? '隐藏书签栏' : '显示书签栏', leadingIcon: '▤' },
+      ];
+    }
+    return [
+      { id: 'open_current', label: '在当前标签页打开', leadingIcon: '↗' },
+      { id: 'open_new_tab', label: '在新标签页打开', leadingIcon: '+' },
+      { id: 'open_new_window', label: '在新窗口打开', leadingIcon: '□' },
+      // 暂时预留，后期完善：无痕窗口打开方式当前不对用户开放。
+      { id: 'rename', label: '修改', leadingIcon: '✎', dividerBefore: true },
+      { id: 'delete', label: '删除', leadingIcon: '⌫' },
+      { id: 'open_manager', label: '书签管理器', leadingIcon: '▤', dividerBefore: true },
+      { id: 'toggle_bar', label: this.showBookmarkBar ? '隐藏书签栏' : '显示书签栏', leadingIcon: '▤' },
+    ];
+  }
 
-  private getBookmarkFolderChildren(folderId: string): BookmarkItem[] { throw new Error('Pending patch implementation'); }
+  private getBookmarkFolderChildren(folderId: string): BookmarkItem[] {
+    return this.bookmarkManager.listBookmarksByParent(folderId);
+  }
 
-  private resolveBookmarkMenuPosition(rawX: number, rawY: number, itemCount: number): ContextMenuPosition { throw new Error('Pending patch implementation'); }
+  private resolveBookmarkMenuPosition(rawX: number, rawY: number, itemCount: number): ContextMenuPosition {
+    const menuWidth = Math.min(280, Math.max(220, this.viewportWidth - 24));
+    const menuHeight = Math.min(420, itemCount * 40 + 16);
+    const maxX = Math.max(8, this.viewportWidth - menuWidth - 8);
+    const maxY = Math.max(8, this.viewportHeight - menuHeight - 8);
+    const x = Number.isFinite(rawX) ? rawX : 8;
+    const y = Number.isFinite(rawY) ? rawY : 40;
+    return {
+      x: Math.max(8, Math.min(x, maxX)),
+      y: Math.max(8, Math.min(y + 2, maxY)),
+    };
+  }
 
-  private showBookmarkBarContextMenu(bookmark: BookmarkItem | null, rawX: number, rawY: number): void { throw new Error('Pending patch implementation'); }
+  private showBookmarkBarContextMenu(bookmark: BookmarkItem | null, rawX: number, rawY: number): void {
+    this.closeContextMenu();
+    this.closeTabContextMenu();
+    this.closeMainMenu();
+    this.bookmarkContextTargetId = bookmark ? bookmark.id : '';
+    this.bookmarkContextMenuItems = this.getBookmarkBarContextMenuItems(bookmark);
+    const position = this.resolveBookmarkMenuPosition(rawX, rawY, this.bookmarkContextMenuItems.length);
+    this.bookmarkContextMenuX = position.x;
+    this.bookmarkContextMenuY = position.y;
+    this.showBookmarkContextMenu = true;
+    hilog.info(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+      'BAR_CONTEXT_OPEN target=%{public}s folder=%{public}s x=%{public}d y=%{public}d items=%{public}d',
+      bookmark?.id ?? '', String(bookmark?.isFolder === true), position.x, position.y,
+      this.bookmarkContextMenuItems.length);
+  }
 
-  private getBookmarkMenuIcon(item: BookmarkItem): ResourceStr { throw new Error('Pending patch implementation'); }
+  private getBookmarkMenuIcon(item: BookmarkItem): ResourceStr {
+    if (item.isFolder) {
+      return $r('app.media.home_tab_folder');
+    }
+    const faviconUrl = item.faviconUrl ? item.faviconUrl.trim() : '';
+    return faviconUrl.length > 0 ? faviconUrl : $r('app.media.default_site_icon');
+  }
 
-  private buildBookmarkFolderMenuItems(children: BookmarkItem[]): BrowserContextMenuItem[] { throw new Error('Pending patch implementation'); }
+  private buildBookmarkFolderMenuItems(children: BookmarkItem[]): BrowserContextMenuItem[] {
+    if (children.length === 0) {
+      return [{
+        id: 'bookmark_folder_empty',
+        label: '文件夹为空',
+        leadingIcon: '·',
+        disabled: true
+      } as BrowserContextMenuItem];
+    }
+    return children.map((item: BookmarkItem): BrowserContextMenuItem => ({
+      id: `bookmark_child:${item.id}`,
+      label: item.isFolder ? `${item.title}  ›` : item.title,
+      leadingImage: this.getBookmarkMenuIcon(item)
+    }));
+  }
 
-  private showBookmarkFolderMenu(folder: BookmarkItem, rawX: number, rawY: number): void { throw new Error('Pending patch implementation'); }
+  private showBookmarkFolderMenu(folder: BookmarkItem, rawX: number, rawY: number): void {
+    this.closeBookmarkContextMenu();
+    this.bookmarkFolderMenuTargetId = folder.id;
+    this.bookmarkFolderMenuTitle = folder.title;
+    const children = this.getBookmarkFolderChildren(folder.id);
+    this.bookmarkFolderMenuItems = this.buildBookmarkFolderMenuItems(children);
+    const position = this.resolveBookmarkMenuPosition(rawX, rawY, this.bookmarkFolderMenuItems.length);
+    this.bookmarkFolderMenuX = position.x;
+    this.bookmarkFolderMenuY = position.y;
+    hilog.info(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+      'BAR_FOLDER_OPEN folder=%{public}s title=%{public}s x=%{public}d y=%{public}d children=%{public}d',
+      folder.id, folder.title, position.x, position.y, children.length);
+  }
 
-  private refreshBookmarkFolderMenuItems(): void { throw new Error('Pending patch implementation'); }
+  private refreshBookmarkFolderMenuItems(): void {
+    const folderId = this.bookmarkFolderMenuTargetId;
+    if (folderId.length === 0) {
+      return;
+    }
+    this.bookmarkFolderMenuItems = this.buildBookmarkFolderMenuItems(this.getBookmarkFolderChildren(folderId));
+  }
 
-  private handleBookmarkFolderDragStart(itemId: string): void { throw new Error('Pending patch implementation'); }
+  private handleBookmarkFolderDragStart(itemId: string): void {
+    const prefix = 'bookmark_child:';
+    if (!itemId.startsWith(prefix)) {
+      this.bookmarkFolderMenuDraggingItem = null;
+      return;
+    }
+    this.bookmarkFolderMenuDraggingItem = this.bookmarkManager.getBookmarkById(itemId.substring(prefix.length));
+    hilog.info(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+      'FOLDER_DRAG_START item=%{public}s resolved=%{public}s',
+      itemId, String(this.bookmarkFolderMenuDraggingItem !== null));
+  }
 
-  private handleBookmarkFolderDragEnd(): void { throw new Error('Pending patch implementation'); }
+  private handleBookmarkFolderDragEnd(): void {
+    this.bookmarkFolderMenuDraggingItem = null;
+  }
 
-  private handleBookmarkFolderMenuReorder(sourceItemId: string, targetItemId: string): void { throw new Error('Pending patch implementation'); }
+  private handleBookmarkFolderMenuReorder(sourceItemId: string, targetItemId: string): void {
+    const prefix = 'bookmark_child:';
+    if (!sourceItemId.startsWith(prefix) || !targetItemId.startsWith(prefix)) {
+      return;
+    }
+    const sourceId = sourceItemId.substring(prefix.length);
+    const targetId = targetItemId.substring(prefix.length);
+    const parentId = this.bookmarkFolderMenuTargetId;
+    const source = this.bookmarkManager.getBookmarkById(sourceId);
+    const target = this.bookmarkManager.getBookmarkById(targetId);
+    if (!source || !target || source.id === target.id || parentId.length === 0) {
+      return;
+    }
+    // 与书签栏的拖放语义保持一致：落在书签上=重排到目标位置，落在子文件夹上=移入其中。
+    // moveNode 会同步 notify 书签监听器，抑制期间保住文件夹菜单不关。
+    this.suppressBookmarkFolderMenuClose = true;
+    let moved: BookmarkItem | null = null;
+    try {
+      if (target.isFolder) {
+        moved = this.bookmarkManager.moveNode(source.id, target.id);
+      } else {
+        moved = this.bookmarkManager.moveNode(source.id, parentId, target.sortOrder);
+      }
+    } finally {
+      this.suppressBookmarkFolderMenuClose = false;
+    }
+    hilog.info(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+      'FOLDER_REORDER source=%{public}s target=%{public}s folder=%{public}s moved=%{public}s',
+      source.id, target.id, parentId, String(moved !== null));
+    if (moved) {
+      this.refreshBookmarkFolderMenuItems();
+      this.flushBookmarkMutation('FOLDER_REORDER', source.id);
+    }
+  }
 
-  private closeBookmarkContextMenu(): void { throw new Error('Pending patch implementation'); }
+  private closeBookmarkContextMenu(): void {
+    this.showBookmarkContextMenu = false;
+    this.bookmarkContextTargetId = '';
+    this.bookmarkContextMenuItems = [];
+  }
 
-  private closeBookmarkFolderMenu(): void { throw new Error('Pending patch implementation'); }
+  private closeBookmarkFolderMenu(): void {
+    this.bookmarkFolderMenuItems = [];
+    this.bookmarkFolderMenuTargetId = '';
+    this.bookmarkFolderMenuTitle = '';
+    this.bookmarkFolderMenuDraggingItem = null;
+  }
 
-  private handleBookmarkFolderMenuSelect(item: BrowserContextMenuItem): void { throw new Error('Pending patch implementation'); }
+  private handleBookmarkFolderMenuSelect(item: BrowserContextMenuItem): void {
+    if (item.disabled || !item.id.startsWith('bookmark_child:')) {
+      return;
+    }
+    const childId = item.id.substring('bookmark_child:'.length);
+    const parentId = this.bookmarkFolderMenuTargetId;
+    const child = this.getBookmarkFolderChildren(parentId).find((entry: BookmarkItem) => entry.id === childId);
+    if (!child) {
+      this.closeBookmarkFolderMenu();
+      return;
+    }
+    if (child.isFolder) {
+      this.showBookmarkFolderMenu(child, this.bookmarkFolderMenuX, this.bookmarkFolderMenuY);
+      return;
+    }
+    this.closeBookmarkFolderMenu();
+    this.openBookmarkBarItem(child);
+  }
 
-  private handleBookmarkBarDrop(source: BookmarkItem, target: BookmarkItem | null, targetIndex: number): void { throw new Error('Pending patch implementation'); }
+  private handleBookmarkBarDrop(source: BookmarkItem, target: BookmarkItem | null, targetIndex: number): void {
+    if (source.id === target?.id) {
+      return;
+    }
+    // moveNode 同步 notify 监听器；若正从文件夹菜单拖出到书签栏，菜单应保持打开。
+    this.suppressBookmarkFolderMenuClose = true;
+    let moved: BookmarkItem | null = null;
+    try {
+      if (target?.isFolder) {
+        moved = this.bookmarkManager.moveNode(source.id, target.id);
+      } else if (target) {
+        moved = this.bookmarkManager.moveNode(source.id, target.parentId, target.sortOrder);
+      } else {
+        moved = this.bookmarkManager.moveNode(source.id, BookmarkManager.ROOT_FOLDER_ID, targetIndex);
+      }
+    } finally {
+      this.suppressBookmarkFolderMenuClose = false;
+    }
+    hilog.info(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+      'BAR_DROP source=%{public}s target=%{public}s targetIndex=%{public}d moved=%{public}s',
+      source.id, target?.id ?? '', targetIndex, String(moved !== null));
+    this.bookmarkFolderMenuDraggingItem = null;
+    if (this.bookmarkFolderMenuItems.length > 0) {
+      // 从文件夹菜单拖出落到书签栏：菜单保持打开并移除已拖走的项。
+      this.refreshBookmarkFolderMenuItems();
+    }
+    this.bookmarkManager.flushPersistence().catch(() => {
+      hilog.warn(FAVICON_LOG_DOMAIN, 'BookmarkTrace', 'BAR_DROP_PERSIST_FAILED source=%{public}s', source.id);
+    });
+  }
 
-  private flushBookmarkMutation(action: string, nodeId: string): void { throw new Error('Pending patch implementation'); }
+  private flushBookmarkMutation(action: string, nodeId: string): void {
+    this.bookmarkManager.flushPersistence()
+      .then(() => {
+        hilog.info(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+          'BAR_MUTATION_PERSISTED action=%{public}s node=%{public}s', action, nodeId);
+      })
+      .catch(() => {
+        hilog.warn(FAVICON_LOG_DOMAIN, 'BookmarkTrace',
+          'BAR_MUTATION_PERSIST_FAILED action=%{public}s node=%{public}s', action, nodeId);
+        this.showOperationToast('书签变更保存失败，请稍后重试');
+      });
+  }
 
-  private handleBookmarkContextMenuSelect(item: BrowserContextMenuItem): void { throw new Error('Pending patch implementation'); }
+  private handleBookmarkContextMenuSelect(item: BrowserContextMenuItem): void {
+    const target = this.bookmarkContextTargetId.length > 0 ?
+      this.bookmarkManager.getBookmarkById(this.bookmarkContextTargetId) : null;
+    const menuX = this.bookmarkContextMenuX;
+    const menuY = this.bookmarkContextMenuY;
+    this.closeBookmarkContextMenu();
+    if (item.disabled) {
+      return;
+    }
+    if (item.id === 'toggle_bar') {
+      this.toggleBookmarkBar();
+      return;
+    }
+    if (item.id === 'open_manager') {
+      this.openBookmarksManager();
+      return;
+    }
+    if (!target) {
+      return;
+    }
+    if (item.id === 'open_folder') {
+      this.showBookmarkFolderMenu(target, menuX, menuY);
+    } else if (item.id === 'open_current') {
+      this.openBookmarkBarItem(target);
+    } else if (item.id === 'open_new_tab' && target.url) {
+      this.applyViewState(this.viewModel.newTabWithUrl(target.url), true);
+    } else if (item.id === 'open_new_window' && target.url) {
+      this.windowManager.openNormalWindow(this.getUIContext(), target.url)
+        .catch(() => this.showOperationToast('无法打开新窗口'));
+    // 暂时预留，后期完善：无痕窗口打开能力保留在底层，但当前不处理用户入口。
+    } else if (item.id === 'rename') {
+      this.bookmarkRenameId = target.id;
+      this.bookmarkRenameTitle = target.title;
+      this.showBookmarkRenameDialog = true;
+    } else if (item.id === 'delete') {
+      this.bookmarkDeleteId = target.id;
+      this.bookmarkDeleteTitle = target.title;
+      this.showBookmarkDeleteDialog = true;
+    }
+  }
 
-  private confirmBookmarkRename(): void { throw new Error('Pending patch implementation'); }
+  private confirmBookmarkRename(): void {
+    if (!this.bookmarkRenameId || !this.bookmarkRenameTitle.trim()) {
+      return;
+    }
+    this.bookmarkManager.renameNode(this.bookmarkRenameId, this.bookmarkRenameTitle);
+    this.flushBookmarkMutation('rename', this.bookmarkRenameId);
+    this.showBookmarkRenameDialog = false;
+    this.bookmarkRenameId = '';
+    this.bookmarkRenameTitle = '';
+  }
 
-  private cancelBookmarkRename(): void { throw new Error('Pending patch implementation'); }
+  private cancelBookmarkRename(): void {
+    this.showBookmarkRenameDialog = false;
+    this.bookmarkRenameId = '';
+    this.bookmarkRenameTitle = '';
+  }
 
-  private cancelBookmarkDelete(): void { throw new Error('Pending patch implementation'); }
+  private cancelBookmarkDelete(): void {
+    this.showBookmarkDeleteDialog = false;
+    this.bookmarkDeleteId = '';
+    this.bookmarkDeleteTitle = '';
+  }
 
-  private confirmBookmarkDelete(): void { throw new Error('Pending patch implementation'); }
+  private confirmBookmarkDelete(): void {
+    if (!this.bookmarkDeleteId) {
+      this.cancelBookmarkDelete();
+      return;
+    }
+    const nodeId = this.bookmarkDeleteId;
+    this.bookmarkManager.removeNode(nodeId);
+    this.flushBookmarkMutation('delete', nodeId);
+    this.cancelBookmarkDelete();
+  }
 
   private appLifecycleListener: (p: AppLifecyclePayload) => void = (p: AppLifecyclePayload) => {
     if (p.state === 'background') {
@@ -707,23 +1246,94 @@ export struct BrowserPage {
     this.handleMemoryPressure(p);
   }
 
-  private handleMemoryPressure(payload: MemoryPressurePayload): void { throw new Error('Pending patch implementation'); }
+  private handleMemoryPressure(payload: MemoryPressurePayload): void {
+    if (!this.pageVisible) {
+      return;
+    }
+    const beforeCount = this.webViewManager.getRuntimeCount();
+    const protectedTabIds = this.getRuntimeProtectionIds();
+    this.webViewManager.setMemoryPressureLevel(payload.level, protectedTabIds);
+    const afterCount = this.webViewManager.getRuntimeCount();
+    if (afterCount !== beforeCount) {
+      this.runtimeMountRevision += 1;
+    }
+    hilog.info(FAVICON_LOG_DOMAIN, 'RuntimeMemory',
+      'MEMORY_PRESSURE_APPLIED level=%{public}d before=%{public}d after=%{public}d ' +
+      'limit=%{public}d protected=%{public}d mountRevision=%{public}d',
+      payload.level, beforeCount, afterCount, this.webViewManager.getEffectiveRuntimeLimit(),
+      protectedTabIds.length, this.runtimeMountRevision);
+  }
 
   private downloadListener: (_: DownloadTask[]) => void = (_: DownloadTask[]) => {
     this.refreshDownloadIndicator();
   }
 
-  private restoreSessionOnStart(): void { throw new Error('Pending patch implementation'); }
+  private restoreSessionOnStart(): void {
+    const lifecycleGeneration = this.pageLifecycleGeneration;
+    if (!this.sessionPersistenceEnabled) {
+      const fallbackState = this.viewModel.getInitialState();
+      this.applyViewState(fallbackState, false, true, false);
+      this.focusAddressBarAfterStartup(fallbackState);
+      return;
+    }
+    SettingsManager.getInstance().whenReady()
+      .then(() => {
+        if (this.isPageLifecycleCurrent(lifecycleGeneration)) {
+          this.applyStartupBehaviorOnStart(lifecycleGeneration);
+        }
+      })
+      .catch(() => {
+        if (this.isPageLifecycleCurrent(lifecycleGeneration)) {
+          this.applyStartupBehaviorOnStart(lifecycleGeneration);
+        }
+      });
+  }
 
-  private persistSession(): void { throw new Error('Pending patch implementation'); }
+  private persistSession(): void {
+    if (this.sessionPersistenceEnabled) {
+      this.viewModel.persistCurrentSession();
+    }
+  }
 
-  private handlePendingUrlChanged(): void { throw new Error('Pending patch implementation'); }
+  private handlePendingUrlChanged(): void {
+    const nextUrl = this.pendingUrl.trim();
+    if (!nextUrl) {
+      return;
+    }
+    this.pendingNavigationGeneration += 1;
+    this.pendingUrl = '';
+    this.handleAddressSubmit(nextUrl);
+  }
 
-  private handlePendingNewTabUrlChanged(): void { throw new Error('Pending patch implementation'); }
+  private handlePendingNewTabUrlChanged(): void {
+    const nextUrl = this.pendingNewTabUrl.trim();
+    if (!nextUrl) {
+      return;
+    }
+    this.pendingNewTabUrl = '';
+    this.invalidatePendingStartupRestore('bookmark_new_tab');
+    this.closeTransientOverlays();
+    this.applyViewState(this.viewModel.newTabWithUrl(nextUrl), true);
+  }
 
-  private handlePendingNewWindowUrlChanged(): void { throw new Error('Pending patch implementation'); }
+  private handlePendingNewWindowUrlChanged(): void {
+    const nextUrl = this.pendingNewWindowUrl.trim();
+    if (!nextUrl) {
+      return;
+    }
+    this.pendingNewWindowUrl = '';
+    this.windowManager.openNormalWindow(this.getUIContext(), nextUrl)
+      .catch(() => this.showOperationToast('无法打开新窗口'));
+  }
 
-  private handlePendingPrivateWindowUrlChanged(): void { throw new Error('Pending patch implementation'); }
+  private handlePendingPrivateWindowUrlChanged(): void {
+    const nextUrl = this.pendingPrivateWindowUrl.trim();
+    if (!nextUrl) {
+      return;
+    }
+    // 暂时预留，后期完善：当前版本不支持无痕模式，消费并忽略外部残留请求。
+    this.pendingPrivateWindowUrl = '';
+  }
 
   // 清除浏览数据完成后立即生效：销毁重建全部 Web 运行时。
   // 实测仅清持久层并 loadUrl 刷新不足以让存活页面退出登录——ArkWeb 渲染
@@ -732,13 +1342,129 @@ export struct BrowserPage {
   // 复用 UA 切换 restartWebRuntimesForUaMode 的重建流程：destroyAll 后递增
   // uaRenderRevision，ForEach key 变化强制所有 Web 组件销毁重建，新组件从
   // 已清空的持久层重新读取站点数据。
-  private handleBrowsingDataCleared(): void { throw new Error('Pending patch implementation'); }
+  private handleBrowsingDataCleared(): void {
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'CLEAR_DATA_RUNTIME_RECREATE tabs=%{public}d active=%{public}s',
+      this.viewState.tabs.length, this.viewState.activeTabId);
+    const activeTab = this.findTab(this.viewState.activeTabId);
+    if (activeTab && activeTab.loadState !== 'home' && activeTab.url.trim().length > 0) {
+      this.applyViewState(this.viewModel.reloadActiveTab(), false, false);
+    }
 
-  private applyStartupBehaviorOnStart(lifecycleGeneration: number = this.pageLifecycleGeneration): void { throw new Error('Pending patch implementation'); }
+    this.skipNextHistoryRecordTabIds.clear();
+    this.viewState.tabs.forEach((tab: Tab) => {
+      this.cancelPendingNativeNavigation(tab.id, 'clear_data_runtime_recreate');
+      this.navigationStateSettlingUntilByTabId.delete(String(tab.id));
+      // 重建后的首轮加载不回写历史，避免刚清空的历史记录被当场重建。
+      if (!tab.isPrivate && tab.loadState !== 'home' && this.isHttpUrl(tab.url)) {
+        this.skipNextHistoryRecordTabIds.add(String(tab.id));
+      }
+      const state = this.getTabWebRuntimeState(tab.id);
+      state.controllerAttached = false;
+      state.pendingUrl = tab.loadState === 'home' ? '' : tab.url.trim();
+      state.requestedUrl = state.pendingUrl;
+      state.committedUrl = '';
+      state.loadedUrl = '';
+      state.lastError = '';
+      if (state.pendingUrl.length > 0) {
+        this.markTabLoadRequested(tab.id, state.pendingUrl);
+        state.pendingUrl = tab.url.trim();
+      }
+    });
+    this.webViewManager.destroyAll();
+    this.uaRenderRevision += 1;
+    // 地址栏联想正展开时，立即按已清空的历史库刷新建议列表。
+    if (this.isAddressEditing && this.addressText.trim().length > 0) {
+      this.refreshAddressSuggestions(this.addressText);
+    }
+  }
 
-  private isPageLifecycleCurrent(generation: number = this.pageLifecycleGeneration): boolean { throw new Error('Pending patch implementation'); }
+  private applyStartupBehaviorOnStart(lifecycleGeneration: number = this.pageLifecycleGeneration): void {
+    if (!this.isPageLifecycleCurrent(lifecycleGeneration)) {
+      return;
+    }
+    const initial: string = (this.pendingUrl && this.pendingUrl.trim()) ? this.pendingUrl : '';
+    if (initial) {
+      this.pendingUrl = '';
+      this.handleAddressSubmit(initial);
+      return;
+    }
 
-  private invalidatePendingStartupRestore(reason: string): void { throw new Error('Pending patch implementation'); }
+    const startupBehavior = SettingsManager.getInstance().getSettings().startupBehavior;
+    if (startupBehavior === 'new_tab') {
+      const state = this.viewModel.getInitialState();
+      this.applyViewState(state, false);
+      this.focusAddressBarAfterStartup(state);
+      return;
+    }
+
+    if (startupBehavior === 'home_page') {
+      const state = this.viewModel.goHome();
+      this.applyViewState(state, !state.showHome);
+      this.focusAddressBarAfterStartup(state);
+      return;
+    }
+
+    const restoreGeneration = this.pendingNavigationGeneration;
+    const startupRestoreGeneration = this.startupRestoreGeneration + 1;
+    this.startupRestoreGeneration = startupRestoreGeneration;
+    this.startupRestorePending = true;
+    this.viewModel.restoreLastSession((): boolean => {
+      return this.isPageLifecycleCurrent(lifecycleGeneration) &&
+        restoreGeneration === this.pendingNavigationGeneration &&
+        startupRestoreGeneration === this.startupRestoreGeneration &&
+        this.startupRestorePending && this.pendingUrl.trim().length === 0;
+    })
+      .then((state: BrowserPageViewState) => {
+        if (!this.isPageLifecycleCurrent(lifecycleGeneration) ||
+          restoreGeneration !== this.pendingNavigationGeneration ||
+          startupRestoreGeneration !== this.startupRestoreGeneration ||
+          !this.startupRestorePending || this.pendingUrl.trim().length > 0) {
+          return;
+        }
+        this.startupRestoreApplying = true;
+        try {
+          this.applyViewState(state, !state.showHome);
+          // 恢复出的活跃标签若是空白新标签页，地址栏同样自动聚焦。
+          this.focusAddressBarAfterStartup(state);
+        } finally {
+          this.startupRestoreApplying = false;
+          this.startupRestorePending = false;
+        }
+      })
+      .catch(() => {
+        if (!this.isPageLifecycleCurrent(lifecycleGeneration) ||
+          restoreGeneration !== this.pendingNavigationGeneration ||
+          startupRestoreGeneration !== this.startupRestoreGeneration ||
+          !this.startupRestorePending || this.pendingUrl.trim().length > 0) {
+          return;
+        }
+        this.startupRestoreApplying = true;
+        try {
+          const fallbackState = this.viewModel.getInitialState();
+          this.applyViewState(fallbackState, false);
+          this.focusAddressBarAfterStartup(fallbackState);
+        } finally {
+          this.startupRestoreApplying = false;
+          this.startupRestorePending = false;
+        }
+      });
+  }
+
+  private isPageLifecycleCurrent(generation: number = this.pageLifecycleGeneration): boolean {
+    return this.pageVisible && generation === this.pageLifecycleGeneration;
+  }
+
+  private invalidatePendingStartupRestore(reason: string): void {
+    if (!this.startupRestorePending || this.startupRestoreApplying) {
+      return;
+    }
+    this.startupRestorePending = false;
+    this.startupRestoreGeneration += 1;
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'SESSION_RESTORE_CANCEL reason=%{public}s generation=%{public}d',
+      reason, this.startupRestoreGeneration);
+  }
 
   private titleButtonRectListener: (info: WindowTitleButtonRectInfo) => void = (info: WindowTitleButtonRectInfo) => {
     this.titleButtonAreaWidth = info.width > 0 ? info.width : 0;
@@ -750,27 +1476,96 @@ export struct BrowserPage {
     }
   }
 
-  private refreshDownloadIndicator(): void { throw new Error('Pending patch implementation'); }
+  private refreshDownloadIndicator(): void {
+    this.downloadIndicator = this.downloadManager.getIndicatorSnapshot();
+  }
 
-  private getTabStripBackgroundColor(): string { throw new Error('Pending patch implementation'); }
+  private getTabStripBackgroundColor(): string {
+    return this.viewState.isPrivate ? '#1f232b' : '#E6E6E6';
+  }
 
-  private getToolbarBackgroundColor(): string { throw new Error('Pending patch implementation'); }
+  private getToolbarBackgroundColor(): string {
+    return this.viewState.isPrivate ? '#252a33' : '#ffffff';
+  }
 
-  private getToolbarBorderColor(): string { throw new Error('Pending patch implementation'); }
+  private getToolbarBorderColor(): string {
+    return this.viewState.isPrivate ? '#343b48' : '#e2e5ea';
+  }
 
-  private getBookmarkBarBackgroundColor(): string { throw new Error('Pending patch implementation'); }
+  private getBookmarkBarBackgroundColor(): string {
+    return this.viewState.isPrivate ? '#20242d' : '#ffffff';
+  }
 
-  private getPageBackgroundColor(): string { throw new Error('Pending patch implementation'); }
+  private getPageBackgroundColor(): string {
+    return this.viewState.isPrivate ? '#202227' : '#ffffff';
+  }
 
-  private countPrivateTabs(tabs: Tab[]): number { throw new Error('Pending patch implementation'); }
+  private countPrivateTabs(tabs: Tab[]): number {
+    let count = 0;
+    tabs.forEach((tab: Tab) => {
+      if (tab.isPrivate) {
+        count += 1;
+      }
+    });
+    return count;
+  }
 
-  private syncPrivateSessionOwner(privateTabCount: number): void { throw new Error('Pending patch implementation'); }
+  private syncPrivateSessionOwner(privateTabCount: number): void {
+    const shouldBeActive = privateTabCount > 0;
+    if (shouldBeActive === this.privateSessionOwnerActive) {
+      return;
+    }
+    if (shouldBeActive) {
+      this.privateSessionCoordinator.acquire(this.privateSessionOwnerId);
+      this.privateSessionOwnerActive = true;
+      return;
+    }
+    this.privateSessionCoordinator.release(this.privateSessionOwnerId);
+    this.privateSessionOwnerActive = false;
+  }
 
-  private releasePrivateSessionOwner(): void { throw new Error('Pending patch implementation'); }
+  private releasePrivateSessionOwner(): void {
+    if (!this.privateSessionOwnerActive) {
+      return;
+    }
+    this.privateSessionCoordinator.release(this.privateSessionOwnerId);
+    this.privateSessionOwnerActive = false;
+  }
 
-  private applyBrowserSettingsChange(settings: BrowserSettings, forceApplyPageDefaults: boolean = false): void { throw new Error('Pending patch implementation'); }
+  private applyBrowserSettingsChange(settings: BrowserSettings, forceApplyPageDefaults: boolean = false): void {
+    this.appliedWebSettings = this.webSettingsAdapter.getAppliedWebSettings();
+    this.applyCookieSettings();
+    this.clearRequestedUrlsForAllTabs();
+    // UA 标识跨启动持久化：启动时存储异步加载完成会经 notify 走到这里，
+    // 把上次选择的 UA 恢复到 selectedUaMode；若 Web 运行时已创建则整体重建，
+    // 保证恢复后首个请求即携带正确 UA（与菜单内切换同一套重建流程）。
+    const persistedUaMode = this.uaManager.normalizeMode(settings.uaMode);
+    if (persistedUaMode !== this.selectedUaMode) {
+      this.selectedUaMode = persistedUaMode;
+      hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+        'UA_RESTORE mode=%{public}s action=recreate_web_context', persistedUaMode);
+      this.restartWebRuntimesForUaMode();
+    }
+    const defaultZoomPercent = this.clampPageZoomPercent(settings.defaultZoomPercent);
+    if (forceApplyPageDefaults || defaultZoomPercent !== this.lastDefaultZoomPercent) {
+      this.pageZoomPercent = defaultZoomPercent;
+      this.applyPageZoom();
+    }
+    this.lastDefaultZoomPercent = defaultZoomPercent;
+  }
 
-  private applyCookieSettings(): void { throw new Error('Pending patch implementation'); }
+  private applyCookieSettings(): void {
+    const settings: AppliedCookieSettings = this.webSettingsAdapter.getAppliedCookieSettings();
+    try {
+      webview.WebCookieManager.putAcceptCookieEnabled(settings.acceptCookies);
+    } catch (_) {
+    }
+
+    try {
+      webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(settings.acceptThirdPartyCookies);
+    } catch (_) {
+    }
+  }
 
   private permissionPromptListener: (
     request: SitePermissionRequest | null
@@ -798,82 +1593,869 @@ export struct BrowserPage {
       `requestId=${request.requestId} type=${request.permissionType} origin=${request.origin} prompt=custom`);
   }
 
-  aboutToAppear(): void { throw new Error('Pending patch implementation'); }
+  aboutToAppear(): void {
+    this.pageLifecycleGeneration += 1;
+    this.pageVisible = true;
+    this.normalizeEmbeddedSettingsRoute();
+    this.windowManager.bind(this.getUIContext())
+      .then(() => this.windowManager.enableImmersiveTitleBar(this.getUIContext()))
+      .then(() => this.windowManager.subscribeTitleButtonRectChange(this.getUIContext(), this.titleButtonRectListener))
+      .catch(() => {
+      });
+    this.downloadManager.setHostContext(this.getUIContext().getHostContext());
+    this.downloadManager.addListener(this.downloadListener);
+    this.bookmarkManager.addListener(this.bookmarkListener);
+    SettingsManager.getInstance().addListener(this.settingsListener);
+    this.applyBrowserSettingsChange(SettingsManager.getInstance().getSettings(), true);
+    this.refreshBookmarkBarItems();
+    this.refreshDownloadIndicator();
 
-  aboutToDisappear(): void { throw new Error('Pending patch implementation'); }
+    // Subscribe native lifecycle events.
+    appLifecycleEvents.on(this.appLifecycleListener);
+    memoryPressureEvents.on(this.memoryPressureListener);
+    this.handleMemoryPressure({ level: getCurrentMemoryPressureLevel(), ts: Date.now() });
+    this.permissionManager.addPromptListener(this.permissionPromptListener);
+    this.permissionPromptListener(this.permissionManager.getActiveRequest());
+    this.applyViewState(this.viewModel.getInitialState(), false, true, false);
+    this.restoreSessionOnStart();
+  }
+
+  aboutToDisappear(): void {
+    this.pageVisible = false;
+    if (this.pendingJavaScriptDialog) {
+      this.resolveJavaScriptDialog(false);
+    }
+    this.pageLifecycleGeneration += 1;
+    this.invalidatePendingStartupRestore('page_disappear');
+    // Unsubscribe to avoid leaking listeners across page recreations.
+    this.persistSession();
+    this.releasePrivateSessionOwner();
+    appLifecycleEvents.off(this.appLifecycleListener);
+    memoryPressureEvents.off(this.memoryPressureListener);
+    this.permissionManager.removePromptListener(this.permissionPromptListener);
+    this.downloadManager.removeListener(this.downloadListener);
+    this.bookmarkManager.removeListener(this.bookmarkListener);
+    SettingsManager.getInstance().removeListener(this.settingsListener);
+    this.webOpenedTabIds.clear();
+    this.webRuntimeStateByTabId.clear();
+    this.navigationStateSettlingUntilByTabId.clear();
+    this.pendingNativeNavigationByTabId.clear();
+    this.nativeNavigationCommandSequenceByTabId.clear();
+    this.nativeNavigationCommandTokenByTabId.clear();
+    this.nativeNavigationCommandRuntimeRevisionByTabId.clear();
+    this.nativeNavigationInitialUrlByTabId.clear();
+    this.nativeNavigationTargetUrlByTabId.clear();
+    this.mediaProbeSequenceByTabId.clear();
+    this.mediaProbeStateByTabId.clear();
+    this.mediaKernelPlayingByTabId.clear();
+    this.mediaDomPlayingByTabId.clear();
+    this.tabMediaBridges.clear();
+    this.pendingSourceViewerByTabId.clear();
+    this.lastFindTextByTabId.clear();
+    this.releaseOwnedRuntimeFavicons(this.runtimeTabFavicons);
+    this.runtimeTabFavicons = [];
+    this.faviconDataUriByTabId.clear();
+    this.faviconDataUriByUrl.clear();
+    this.faviconGenerationByTabId.clear();
+    this.faviconGenerationExpectedUrlByTabId.clear();
+    this.faviconGenerationAwaitingPageBeginByTabId.clear();
+    this.runtimeFaviconUrlByTabId.clear();
+    this.runtimeFaviconSourceByTabId.clear();
+    this.pendingFaviconUrlByTabId.clear();
+    this.faviconCaptureSequenceByTabId.clear();
+    this.titleReceiveSequenceByTabId.clear();
+    this.skipNextHistoryRecordTabIds.clear();
+    this.browserWebErrors = [];
+    this.webViewManager.destroyAll();
+  }
 
   // 首页搜索框提交时导航
-  private navigateFromHome(text: string): void { throw new Error('Pending patch implementation'); }
+  private navigateFromHome(text: string): void {
+    this.handleAddressSubmit(text);
+  }
 
-  private goBack(): void { throw new Error('Pending patch implementation'); }
+  private goBack(): void {
+    this.invalidatePendingStartupRestore('toolbar_back');
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (!activeTabId) {
+      return;
+    }
+    const activeTabKey = String(activeTabId);
+    const pendingDirection = this.pendingNativeNavigationByTabId.get(activeTabKey);
+    if (pendingDirection) {
+      this.traceNavigationState('NAV_BACK_IGNORED', activeTabId, null,
+        `reason=native_navigation_pending direction=${pendingDirection}`);
+      return;
+    }
+    this.clearTabBrowserWebError(activeTabId);
+    const controller = this.getActiveController();
+    const controllerNavigation = controller ? this.readControllerNavigationState(controller) : null;
+    this.traceNavigationState('NAV_BACK_CLICK', activeTabId, controllerNavigation);
+    // A controller can briefly report false while its history list is being
+    // attached or while a navigation is settling. Keep app-side history as a
+    // positive hint so a valid action is not blocked by a transient read.
+    const snapshotMatchesTab = controllerNavigation !== null &&
+      this.isNavigationSnapshotCurrent(activeTabId, controllerNavigation);
+    const settlingUntil = activeTabId ?
+      (this.navigationStateSettlingUntilByTabId.get(String(activeTabId)) ?? 0) : 0;
+    const nativeSnapshotAuthoritative = snapshotMatchesTab && settlingUntil <= Date.now();
+    this.traceNavigationState('NAV_BACK_DECISION', activeTabId, controllerNavigation,
+      `snapshotCurrent=${snapshotMatchesTab} authoritative=${nativeSnapshotAuthoritative} ` +
+      `appCanBack=${this.viewState.canGoBack}`);
+    const activeTab = this.findTab(activeTabId);
+    const appCanGoBack = activeTab?.canGoBack === true || this.viewState.canGoBack || this.navCanGoBack;
+    const canUseControllerBack = controller !== null && controllerNavigation !== null &&
+      (controllerNavigation.canGoBack ||
+        appCanGoBack);
+    if (canUseControllerBack) {
+      const commandToken = this.beginNativeNavigationCommand(activeTabId, 'back');
+      try {
+        this.beginTabControllerNavigation(activeTabId as TabId,
+          this.nativeNavigationTargetUrlByTabId.get(activeTabKey) ?? '');
+        controller.backward();
+        // Mark the tab loading after the native call succeeds. This prevents
+        // the immediate state refresh from reading the controller's still-
+        // current (pre-back) history entry.
+        this.applyViewState(this.viewModel.reloadActiveTab(), false, false);
+        setTimeout(() => {
+          this.handleNativeNavigationTimeout(activeTabId as TabId, 'back', commandToken);
+        }, NAVIGATION_STATE_SETTLE_MS + 1000);
+      } catch (_) {
+        this.clearNativeNavigationCommand(activeTabId as TabId, 'back', commandToken, false);
+        this.fallbackToModelNavigation(activeTabId as TabId, 'back');
+      }
+      this.scheduleActiveNavigationStateRefresh();
+      return;
+    }
 
-  private goForward(): void { throw new Error('Pending patch implementation'); }
+    if (appCanGoBack) {
+      this.fallbackToModelNavigation(activeTabId as TabId, 'back');
+      return;
+    }
 
-  private beginNativeNavigationCommand(tabId: TabId, direction: PendingNativeNavigation): number { throw new Error('Pending patch implementation'); }
+    this.scheduleActiveNavigationStateRefresh();
+  }
+
+  private goForward(): void {
+    this.invalidatePendingStartupRestore('toolbar_forward');
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (!activeTabId) {
+      return;
+    }
+    const activeTabKey = String(activeTabId);
+    const pendingDirection = this.pendingNativeNavigationByTabId.get(activeTabKey);
+    if (pendingDirection) {
+      this.traceNavigationState('NAV_FORWARD_IGNORED', activeTabId, null,
+        `reason=native_navigation_pending direction=${pendingDirection}`);
+      return;
+    }
+    this.clearTabBrowserWebError(activeTabId);
+    const controller = this.getActiveController();
+    const controllerNavigation = controller ? this.readControllerNavigationState(controller) : null;
+    this.traceNavigationState('NAV_FORWARD_CLICK', activeTabId, controllerNavigation);
+    const snapshotMatchesTab = controllerNavigation !== null &&
+      this.isNavigationSnapshotCurrent(activeTabId, controllerNavigation);
+    const settlingUntil = activeTabId ?
+      (this.navigationStateSettlingUntilByTabId.get(String(activeTabId)) ?? 0) : 0;
+    const nativeSnapshotAuthoritative = snapshotMatchesTab && settlingUntil <= Date.now();
+    this.traceNavigationState('NAV_FORWARD_DECISION', activeTabId, controllerNavigation,
+      `snapshotCurrent=${snapshotMatchesTab} authoritative=${nativeSnapshotAuthoritative} ` +
+      `appCanForward=${this.viewState.canGoForward}`);
+    const activeTab = this.findTab(activeTabId);
+    const appCanGoForward = activeTab?.canGoForward === true || this.viewState.canGoForward || this.navCanGoForward;
+    const canUseControllerForward = controller !== null && controllerNavigation !== null &&
+      (controllerNavigation.canGoForward ||
+        appCanGoForward);
+    if (canUseControllerForward) {
+      const commandToken = this.beginNativeNavigationCommand(activeTabId, 'forward');
+      try {
+        this.beginTabControllerNavigation(activeTabId as TabId,
+          this.nativeNavigationTargetUrlByTabId.get(activeTabKey) ?? '');
+        controller.forward();
+        // See goBack(): native forward() completes asynchronously.
+        this.applyViewState(this.viewModel.reloadActiveTab(), false, false);
+        setTimeout(() => {
+          this.handleNativeNavigationTimeout(activeTabId as TabId, 'forward', commandToken);
+        }, NAVIGATION_STATE_SETTLE_MS + 1000);
+      } catch (_) {
+        this.clearNativeNavigationCommand(activeTabId as TabId, 'forward', commandToken, false);
+        this.fallbackToModelNavigation(activeTabId as TabId, 'forward');
+      }
+      this.scheduleActiveNavigationStateRefresh();
+      return;
+    }
+
+    if (appCanGoForward) {
+      this.fallbackToModelNavigation(activeTabId as TabId, 'forward');
+      return;
+    }
+
+    this.scheduleActiveNavigationStateRefresh();
+  }
+
+  private beginNativeNavigationCommand(tabId: TabId, direction: PendingNativeNavigation): number {
+    const key = String(tabId);
+    const token = (this.nativeNavigationCommandSequenceByTabId.get(key) ?? 0) + 1;
+    const tab = this.findTab(tabId);
+    const initialUrl = tab?.url?.trim() ?? '';
+    const targetUrl = direction === 'back' ? this.viewModel.peekBack(tabId) : this.viewModel.peekForward(tabId);
+    this.nativeNavigationCommandSequenceByTabId.set(key, token);
+    this.nativeNavigationCommandTokenByTabId.set(key, token);
+    this.nativeNavigationCommandRuntimeRevisionByTabId.set(key, this.currentRuntimeRevision(tabId));
+    this.nativeNavigationInitialUrlByTabId.set(key, initialUrl);
+    this.nativeNavigationTargetUrlByTabId.set(key, targetUrl?.trim() ?? '');
+    this.pendingNativeNavigationByTabId.set(key, direction);
+    this.traceNavigationState('NAV_NATIVE_COMMAND_BEGIN', tabId, null,
+      `direction=${direction} commandToken=${token} runtimeRevision=${this.currentRuntimeRevision(tabId)} ` +
+      `initialUrl=${initialUrl || 'none'} targetUrl=${targetUrl || 'none'}`);
+    return token;
+  }
 
   private clearNativeNavigationCommand(
     tabId: TabId,
     direction: PendingNativeNavigation,
     token: number,
     timedOut: boolean,
-  ): boolean { throw new Error('Pending patch implementation'); }
+  ): boolean {
+    const key = String(tabId);
+    if (this.pendingNativeNavigationByTabId.get(key) !== direction ||
+      this.nativeNavigationCommandTokenByTabId.get(key) !== token) {
+      return false;
+    }
+    this.pendingNativeNavigationByTabId.delete(key);
+    this.nativeNavigationCommandTokenByTabId.delete(key);
+    this.nativeNavigationCommandRuntimeRevisionByTabId.delete(key);
+    this.nativeNavigationInitialUrlByTabId.delete(key);
+    this.nativeNavigationTargetUrlByTabId.delete(key);
+    this.traceNavigationState('NAV_NATIVE_COMMAND_CLEAR', tabId, null,
+      `direction=${direction} commandToken=${token} reason=${timedOut ? 'timeout' : 'completed_or_failed'}`);
+    if (this.isActiveTabId(tabId)) {
+      this.scheduleActiveNavigationStateRefresh();
+    }
+    return true;
+  }
 
-  private cancelPendingNativeNavigation(tabId: TabId, reason: string): boolean { throw new Error('Pending patch implementation'); }
+  private cancelPendingNativeNavigation(tabId: TabId, reason: string): boolean {
+    const key = String(tabId);
+    const direction = this.pendingNativeNavigationByTabId.get(key);
+    if (!direction) {
+      return false;
+    }
+    const token = this.nativeNavigationCommandTokenByTabId.get(key) ?? 0;
+    const runtimeRevision = this.nativeNavigationCommandRuntimeRevisionByTabId.get(key) ?? 0;
+    this.pendingNativeNavigationByTabId.delete(key);
+    this.nativeNavigationCommandTokenByTabId.delete(key);
+    this.nativeNavigationCommandRuntimeRevisionByTabId.delete(key);
+    this.nativeNavigationInitialUrlByTabId.delete(key);
+    this.nativeNavigationTargetUrlByTabId.delete(key);
+    this.traceNavigationState('NAV_NATIVE_COMMAND_CANCEL', tabId, null,
+      `direction=${direction} commandToken=${token} commandRuntimeRevision=${runtimeRevision} ` +
+      `currentRuntimeRevision=${this.currentRuntimeRevision(tabId)} reason=${reason}`);
+    if (this.isActiveTabId(tabId)) {
+      this.scheduleActiveNavigationStateRefresh();
+    }
+    return true;
+  }
 
   private handleNativeNavigationTimeout(
     tabId: TabId,
     direction: PendingNativeNavigation,
     token: number,
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    const key = String(tabId);
+    if (this.pendingNativeNavigationByTabId.get(key) !== direction ||
+      this.nativeNavigationCommandTokenByTabId.get(key) !== token) {
+      return;
+    }
+
+    const initialUrl = this.nativeNavigationInitialUrlByTabId.get(key) ?? '';
+    const targetUrl = this.nativeNavigationTargetUrlByTabId.get(key) ?? '';
+    const runtime = this.webViewManager.get(tabId);
+    const runtimeRevision = this.nativeNavigationCommandRuntimeRevisionByTabId.get(key) ?? 0;
+    if (!runtime || runtime.revision !== runtimeRevision) {
+      this.clearNativeNavigationCommand(tabId, direction, token, true);
+      this.traceNavigationState('NAV_NATIVE_TIMEOUT_IGNORED', tabId, null,
+        `direction=${direction} commandToken=${token} reason=runtime_unavailable`);
+      return;
+    }
+
+    const controllerUrl = this.readControllerUrl(runtime.controller);
+    const navigationState = this.readControllerNavigationState(runtime.controller);
+    const observedUrl = controllerUrl || navigationState.historyUrl;
+    const movedFromInitial = initialUrl.length > 0 && observedUrl.length > 0 &&
+      !isSameHttpNavigationUrl(initialUrl, observedUrl);
+    const reachedExpectedTarget = targetUrl.length > 0 && observedUrl.length > 0 &&
+      isSameHttpNavigationUrl(targetUrl, observedUrl);
+
+    this.traceNavigationState('NAV_NATIVE_TIMEOUT_CHECK', tabId, navigationState,
+      `direction=${direction} commandToken=${token} initialUrl=${initialUrl || 'none'} ` +
+      `targetUrl=${targetUrl || 'none'} observedUrl=${observedUrl || 'none'} ` +
+      `reachedExpectedTarget=${String(reachedExpectedTarget)} movedFromInitial=${String(movedFromInitial)}`);
+
+    this.clearNativeNavigationCommand(tabId, direction, token, true);
+    if (reachedExpectedTarget || movedFromInitial) {
+      this.reconcileNativeNavigationWithoutCallbacks(tabId, runtime, observedUrl, direction);
+      return;
+    }
+    if (targetUrl.length > 0 && (observedUrl.length === 0 || isSameHttpNavigationUrl(initialUrl, observedUrl))) {
+      this.traceNavigationState('NAV_MODEL_FALLBACK_TIMEOUT', tabId, navigationState,
+        `direction=${direction} commandToken=${token} reason=native_target_not_reached`);
+      this.fallbackToModelNavigation(tabId, direction);
+      return;
+    }
+    this.traceNavigationState('NAV_NATIVE_TIMEOUT_AMBIGUOUS', tabId, navigationState,
+      `direction=${direction} commandToken=${token} reason=observed_url_not_classified`);
+    if (this.isActiveTabId(tabId)) {
+      this.scheduleActiveNavigationStateRefresh();
+    }
+  }
 
   private reconcileNativeNavigationWithoutCallbacks(
     tabId: TabId,
     runtime: WebRuntime,
     url: string,
     direction: PendingNativeNavigation,
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    if (!url || !this.isHttpUrl(url) || !this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab || !this.isPageLifecycleCurrent()) {
+      return;
+    }
+    this.clearTabBrowserWebError(tabId);
+    // Rebuild the app-side navigation snapshot from the URL observed in the
+    // native history. This path is only used after the command timeout, so it
+    // prevents a successful native move with missing callbacks from leaving
+    // the model at the old history position.
+    this.markTabLoadCommitted(tabId, url);
+    this.markTabLoadCompleted(tabId, url);
+    let title = '';
+    try {
+      title = runtime.controller.getTitle()?.trim() ?? '';
+    } catch (_) {
+    }
+    this.traceNavigationState('NAV_NATIVE_RECONCILED', tabId, null,
+      `direction=${direction} url=${url} title=${title || 'empty'}`);
+    this.applyViewState(this.viewModel.updateTabFromPageEnd(
+      tabId,
+      url,
+      title.length > 0 ? title : undefined,
+    ), false, false);
+    const navigationRevision = this.getTabNavigationRevision(tabId);
+    this.navigationStateSettlingUntilByTabId.set(String(tabId), Date.now() + NAVIGATION_STATE_SETTLE_MS);
+    this.scheduleTabFaviconCapture(tabId, runtime, navigationRevision);
+    this.scheduleTabTitleCapture(tabId, runtime, url, navigationRevision);
+    if (this.isActiveTabId(tabId)) {
+      this.scheduleActiveNavigationStateRefresh();
+    }
+  }
 
-  private fallbackToModelNavigation(tabId: TabId, direction: PendingNativeNavigation): void { throw new Error('Pending patch implementation'); }
+  private fallbackToModelNavigation(tabId: TabId, direction: PendingNativeNavigation): void {
+    const currentUrl = this.findTab(tabId)?.url ?? '';
+    const nextState = direction === 'back' ? this.viewModel.goBack() : this.viewModel.goForward();
+    const nextTab = nextState.tabs.find((tab: Tab) => String(tab.id) === String(tabId));
+    if (!nextTab || isSameHttpDocumentUrl(nextTab.url, currentUrl)) {
+      this.traceNavigationState('NAV_MODEL_FALLBACK_IGNORED', tabId, null,
+        `direction=${direction} reason=no_distinct_target`);
+      return;
+    }
+    this.traceNavigationState('NAV_MODEL_FALLBACK', tabId, null,
+      `direction=${direction} targetUrl=${nextTab.url}`);
+    this.applyViewState(nextState, !nextState.showHome);
+  }
 
-  private readControllerNavigationState(controller: webview.WebviewController): ControllerNavigationState { throw new Error('Pending patch implementation'); }
+  private readControllerNavigationState(controller: webview.WebviewController): ControllerNavigationState {
+    let canGoBack = false;
+    let canGoForward = false;
+    let accessBackward = false;
+    let accessForward = false;
+    let accessBackwardKnown = false;
+    let accessForwardKnown = false;
+    let accessBackwardRead = false;
+    let accessForwardRead = false;
+    let historyIndex = -1;
+    let historySize = -1;
+    let historyUrl = '';
+    let hasHistorySnapshot = false;
 
-  private isNavigationSnapshotCurrent(tabId: TabId | null, state: ControllerNavigationState | null): boolean { throw new Error('Pending patch implementation'); }
+    try {
+      accessBackwardRead = controller.accessBackward();
+      accessBackward = accessBackwardRead;
+      accessBackwardKnown = true;
+      canGoBack = accessBackward;
+    } catch (_) {
+      try {
+        accessBackwardRead = controller.accessStep(-1);
+        accessBackward = accessBackwardRead;
+        accessBackwardKnown = true;
+        canGoBack = accessBackwardRead;
+      } catch (_) {
+      }
+    }
 
-  private syncTabNavigationStateFromController(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+    try {
+      accessForwardRead = controller.accessForward();
+      accessForward = accessForwardRead;
+      accessForwardKnown = true;
+      canGoForward = accessForward;
+    } catch (_) {
+      try {
+        accessForwardRead = controller.accessStep(1);
+        accessForward = accessForwardRead;
+        accessForwardKnown = true;
+        canGoForward = accessForwardRead;
+      } catch (_) {
+      }
+    }
 
-  private scheduleActiveNavigationStateRefresh(): void { throw new Error('Pending patch implementation'); }
+    try {
+      const entries = controller.getBackForwardEntries();
+      historyIndex = entries.currentIndex;
+      historySize = entries.size;
+      if (historyIndex >= 0 && historyIndex < historySize) {
+        try {
+          historyUrl = entries.getItemAtIndex(historyIndex).historyUrl.trim();
+        } catch (_) {
+        }
+      }
+      // A complete native history snapshot is the only source that can
+      // reliably clear a previously enabled direction at a history edge.
+      // accessBackward/accessForward are still useful positive hints while a
+      // Web component is being attached, but their false result is ambiguous
+      // until the snapshot is available.
+      // A numeric list is not enough to identify the current document. The
+      // URL of the current entry lets us reject a snapshot left over from a
+      // previous tab navigation while ArkWeb is still settling.
+      hasHistorySnapshot = historyIndex >= 0 && historySize > 0 && historyUrl.length > 0;
+      if (hasHistorySnapshot) {
+        canGoBack = historyIndex > 0;
+        canGoForward = historyIndex < historySize - 1;
+      }
+    } catch (_) {
+    }
 
-  private reload(ignoreCache: boolean = false): void { throw new Error('Pending patch implementation'); }
+    return {
+      canGoBack,
+      canGoForward,
+      hasHistorySnapshot,
+      accessBackward,
+      accessForward,
+      accessBackwardKnown,
+      accessForwardKnown,
+      historyIndex,
+      historySize,
+      historyUrl,
+    };
+  }
 
-  private goHome(): void { throw new Error('Pending patch implementation'); }
+  private isNavigationSnapshotCurrent(tabId: TabId | null, state: ControllerNavigationState | null): boolean {
+    if (!tabId || !state || !state.hasHistorySnapshot || state.historyUrl.length === 0) {
+      return false;
+    }
+    const tabUrl = this.findTab(tabId)?.url ?? '';
+    return this.isHttpUrl(tabUrl) && isSameHttpDocumentUrl(state.historyUrl, tabUrl);
+  }
 
-  private handleNewTab(): void { throw new Error('Pending patch implementation'); }
+  private syncTabNavigationStateFromController(tabId: TabId): void {
+    if (!this.pageVisible) {
+      return;
+    }
+    const tab = this.viewState.tabs.find((item: Tab) => String(item.id) === String(tabId));
+    if (!tab) {
+      return;
+    }
+
+    if (tab.loadState === 'home') {
+      this.applyViewState(this.viewModel.updateNavigationState(tabId, false, false), false, false);
+      return;
+    }
+
+    // During a navigation the controller commonly still reports the previous
+    // document (address submission and backward()/forward() are asynchronous).
+    // PageBegin has already synchronized the app history from the new URL, so
+    // accepting the stale controller result here can briefly disable/enable
+    // the wrong button. Reconcile with native history after PageEnd instead.
+    if (tab.isLoading) {
+      this.traceNavigationState('NAV_STATE_SKIP', tabId, null, 'reason=tab_loading');
+      return;
+    }
+
+    const runtime = this.webViewManager.get(tabId);
+    if (!runtime) {
+      this.applyViewState(this.viewModel.updateNavigationState(tabId, tab.canGoBack, tab.canGoForward), false, false);
+      return;
+    }
+
+    const navigationState = this.readControllerNavigationState(runtime.controller);
+    this.traceNavigationState('NAV_STATE_SYNC', tabId, navigationState,
+      `appBack=${tab.canGoBack} appForward=${tab.canGoForward}`);
+    // A matching, settled native snapshot is authoritative and can clear a
+    // direction at a history edge. While ArkWeb is still publishing the new
+    // entry, retain app-confirmed history and only use native true values as
+    // recovery hints for restored/unseeded tabs.
+    const snapshotMatchesTab = this.isNavigationSnapshotCurrent(tabId, navigationState);
+    const settlingUntil = this.navigationStateSettlingUntilByTabId.get(String(tabId)) ?? 0;
+    const isSettling = settlingUntil > Date.now();
+    const hasPendingNativeNavigation = this.pendingNativeNavigationByTabId.has(String(tabId));
+    const pendingCommandRuntimeRevision = this.nativeNavigationCommandRuntimeRevisionByTabId.get(String(tabId));
+    const currentRuntimeRevision = this.currentRuntimeRevision(tabId);
+    if (hasPendingNativeNavigation && pendingCommandRuntimeRevision !== undefined &&
+      pendingCommandRuntimeRevision !== currentRuntimeRevision) {
+      this.cancelPendingNativeNavigation(tabId, 'runtime_revision_changed');
+    }
+    const effectiveHasPendingNativeNavigation = this.pendingNativeNavigationByTabId.has(String(tabId));
+    // Only a toolbar back/forward action gives the native list authority to
+    // clear app-side state. For ordinary page links, NavigationController is
+    // the reliable source because ArkWeb may expose a stale/incomplete list.
+    const nativeSnapshotAuthoritative = snapshotMatchesTab && !isSettling &&
+      effectiveHasPendingNativeNavigation;
+    if (nativeSnapshotAuthoritative && effectiveHasPendingNativeNavigation) {
+      const pendingDirection = this.pendingNativeNavigationByTabId.get(String(tabId));
+      this.pendingNativeNavigationByTabId.delete(String(tabId));
+      this.nativeNavigationCommandTokenByTabId.delete(String(tabId));
+      this.nativeNavigationCommandRuntimeRevisionByTabId.delete(String(tabId));
+      this.nativeNavigationInitialUrlByTabId.delete(String(tabId));
+      this.nativeNavigationTargetUrlByTabId.delete(String(tabId));
+      this.traceNavigationState('NAV_NATIVE_COMMAND_SETTLED', tabId, navigationState,
+        `direction=${pendingDirection ?? 'none'} reason=native_snapshot`);
+    }
+    const canGoBack = nativeSnapshotAuthoritative ? navigationState.canGoBack :
+      (tab.canGoBack || navigationState.canGoBack);
+    const canGoForward = nativeSnapshotAuthoritative ? navigationState.canGoForward :
+      (tab.canGoForward || navigationState.canGoForward);
+    if (isSettling || effectiveHasPendingNativeNavigation) {
+      this.traceNavigationState('NAV_STATE_SETTLING', tabId, navigationState,
+        `until=${settlingUntil} pending=${this.pendingNativeNavigationByTabId.get(String(tabId)) ?? 'none'} ` +
+        `appBack=${tab.canGoBack} appForward=${tab.canGoForward}`);
+    }
+    this.applyViewState(this.viewModel.updateNavigationState(
+      tabId,
+      canGoBack,
+      canGoForward,
+    ), false, false);
+  }
+
+  private scheduleActiveNavigationStateRefresh(): void {
+    const tabId = this.viewModel.getActiveTabId();
+    if (!tabId) {
+      return;
+    }
+    const lifecycleGeneration = this.pageLifecycleGeneration;
+    const isRefreshStillValid = (): boolean => {
+      return this.isPageLifecycleCurrent(lifecycleGeneration) &&
+        String(this.viewModel.getActiveTabId()) === String(tabId) &&
+        this.findTab(tabId) !== null;
+    };
+    Promise.resolve().then(() => {
+      if (isRefreshStillValid()) {
+        this.syncTabNavigationStateFromController(tabId);
+      }
+    });
+    setTimeout(() => {
+      if (isRefreshStillValid()) {
+        this.syncTabNavigationStateFromController(tabId);
+      }
+    }, 120);
+    // A second refresh runs after ArkWeb's history list has normally settled,
+    // allowing the native snapshot to clear a direction at the real edge.
+    setTimeout(() => {
+      if (isRefreshStillValid()) {
+        this.syncTabNavigationStateFromController(tabId);
+      }
+    }, NAVIGATION_STATE_SETTLE_MS + 80);
+  }
+
+  private reload(ignoreCache: boolean = false): void {
+    this.invalidatePendingStartupRestore('toolbar_reload');
+    const activeTabId = this.viewModel.getActiveTabId();
+    const controller = this.getActiveController();
+    if (!activeTabId || !controller) {
+      return;
+    }
+    const url = this.findTab(activeTabId)?.url ?? '';
+    if (!url || url === 'about:blank') {
+      return;
+    }
+    const runtimeState = this.getTabWebRuntimeState(activeTabId);
+    const shouldLoadExplicitly = runtimeState.lastError.length > 0 ||
+      findBrowserWebError(this.browserWebErrors, String(activeTabId)) !== null ||
+      runtimeState.committedUrl.length === 0;
+    this.clearTabBrowserWebError(activeTabId);
+    this.applyViewState(this.viewModel.reloadActiveTab(), false, false);
+    if (!runtimeState.controllerAttached) {
+      this.markTabLoadRequested(activeTabId, url);
+      runtimeState.pendingUrl = url;
+      runtimeState.updatedAt = Date.now();
+      return;
+    }
+    if (ignoreCache) {
+      // A UA change must issue a fresh navigation request. controller.refresh()
+      // is allowed to reuse the existing navigation context on some ArkWeb
+      // versions, which leaves the server seeing the previous UA.
+      this.loadTabUrl(activeTabId, url, true);
+      return;
+    }
+    if (shouldLoadExplicitly) {
+      this.loadTabUrl(activeTabId, url, true);
+      return;
+    }
+    this.markTabLoadRequested(activeTabId, url);
+    try {
+      controller.refresh();
+    } catch (_) {
+      this.invalidateTabFavicon(activeTabId);
+      this.markTabLoadFailed(activeTabId, url);
+      this.setTabBrowserWebError(createBrowserWebError({
+        tabId: String(activeTabId),
+        kind: 'network',
+        url,
+        errorCode: 'REFRESH_FAILED',
+      }));
+    }
+  }
+
+  private goHome(): void {
+    this.invalidatePendingStartupRestore('toolbar_home');
+    const nextState = this.viewModel.goHome();
+    if (nextState.showHome) {
+      const activeTabId = this.viewModel.getActiveTabId();
+      if (activeTabId) {
+        this.clearTabBrowserWebError(activeTabId);
+        this.enterTabHome(activeTabId);
+        this.invalidateTabFavicon(activeTabId);
+      }
+    }
+    this.applyViewState(nextState, !nextState.showHome);
+  }
+
+  private handleNewTab(): void {
+    this.invalidatePendingStartupRestore('new_tab');
+    this.closeTransientOverlays();
+    this.exitSettingsOverlayForNavigation();
+    this.applyViewState(this.viewModel.newTab(), false);
+    // 新标签页：地址栏自动进入编辑态并聚焦，方便直接输入搜索/网址。
+    // 若此前正处于编辑态，先退出再重进，确保地址文本刷新为新标签页内容。
+    if (this.isAddressEditing) {
+      this.completeAddressEditing();
+    }
+    this.startAddressEditing();
+  }
 
   // 暂时预留，后期完善：无痕标签页底层实现保留，暂不提供用户入口。
-  private handleNewPrivateTab(): void { throw new Error('Pending patch implementation'); }
+  private handleNewPrivateTab(): void {
+    this.invalidatePendingStartupRestore('new_private_tab');
+    this.closeTransientOverlays();
+    this.applyViewState(this.viewModel.newTab(true), false);
+  }
 
   // 暂时预留，后期完善：无痕窗口底层实现保留，暂不提供用户入口。
-  private handleNewPrivateWindow(): void { throw new Error('Pending patch implementation'); }
+  private handleNewPrivateWindow(): void {
+    this.closeTransientOverlays();
+    this.windowManager.openPrivateWindow(this.getUIContext())
+      .catch(() => {
+        this.handleNewPrivateTab();
+      });
+  }
 
-  private handleNewWindow(): void { throw new Error('Pending patch implementation'); }
+  private handleNewWindow(): void {
+    this.closeTransientOverlays();
+    this.windowManager.openNormalWindow(this.getUIContext())
+      .catch(() => this.showOperationToast('无法打开新窗口'));
+  }
 
-  private handleTabSelect(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private handleTabSelect(tabId: TabId): void {
+    this.invalidatePendingStartupRestore('select_tab');
+    if (this.viewState.activeTabId === String(tabId)) {
+      return;
+    }
+    this.closeTransientOverlays();
+    this.exitSettingsOverlayForNavigation();
+    const nextState = this.viewModel.selectTab(tabId);
+    const shouldLoadWeb = !nextState.showHome && this.webViewManager.get(tabId) === null;
+    this.applyViewState(nextState, shouldLoadWeb);
+  }
 
-  private handleTabClose(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private handleTabClose(tabId: TabId): void {
+    if (!this.viewModel.canCloseTab(tabId)) {
+      this.showOperationToast('有未保存内容，无法关闭');
+      return;
+    }
+    this.invalidatePendingStartupRestore('close_tab');
+    if (this.pendingJavaScriptDialog?.tabId === String(tabId)) {
+      this.resolveJavaScriptDialog(false);
+    }
+    const previousActiveTabId = this.viewState.activeTabId;
+    this.webOpenedTabIds.delete(String(tabId));
+    this.webPointerPositionByTabId.delete(String(tabId));
+    this.lastFindTextByTabId.delete(String(tabId));
+    this.clearTabWebRuntimeState(tabId);
+    this.clearTabBrowserWebError(tabId);
+    this.invalidateTabFavicon(tabId);
+    this.faviconGenerationByTabId.delete(String(tabId));
+    this.faviconGenerationExpectedUrlByTabId.delete(String(tabId));
+    this.faviconGenerationAwaitingPageBeginByTabId.delete(String(tabId));
+    this.runtimeFaviconUrlByTabId.delete(String(tabId));
+    this.runtimeFaviconSourceByTabId.delete(String(tabId));
+    this.pendingFaviconUrlByTabId.delete(String(tabId));
+    this.faviconCaptureSequenceByTabId.delete(String(tabId));
+    this.navigationStateSettlingUntilByTabId.delete(String(tabId));
+    this.pendingNativeNavigationByTabId.delete(String(tabId));
+    this.nativeNavigationCommandSequenceByTabId.delete(String(tabId));
+    this.nativeNavigationCommandTokenByTabId.delete(String(tabId));
+    this.nativeNavigationCommandRuntimeRevisionByTabId.delete(String(tabId));
+    this.nativeNavigationInitialUrlByTabId.delete(String(tabId));
+    this.nativeNavigationTargetUrlByTabId.delete(String(tabId));
+    this.titleReceiveSequenceByTabId.delete(String(tabId));
+    this.skipNextHistoryRecordTabIds.delete(String(tabId));
+    this.releaseTabMediaBridge(tabId);
+    this.faviconDataUriByTabId.delete(String(tabId));
+    this.webViewManager.destroy(tabId);
+    this.closeTransientOverlays();
+    const nextState = this.viewModel.closeTab(tabId);
+    const shouldLoadWeb = !nextState.showHome && previousActiveTabId !== nextState.activeTabId;
+    this.applyViewState(nextState, shouldLoadWeb);
+  }
 
-  private handleCloseTabSet(tabIds: TabId[], reason: string): void { throw new Error('Pending patch implementation'); }
+  private handleCloseTabSet(tabIds: TabId[], reason: string): void {
+    const closeableIds = tabIds.filter((tabId: TabId) => this.viewModel.canCloseTab(tabId));
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'TAB_BATCH_CLOSE reason=%{public}s requested=%{public}d closeable=%{public}d active=%{public}s',
+      reason, tabIds.length, closeableIds.length, this.viewState.activeTabId);
+    if (closeableIds.length === 0) {
+      this.showOperationToast('没有可关闭的标签');
+      return;
+    }
+    this.invalidatePendingStartupRestore(reason);
+    const previousActiveTabId = this.viewState.activeTabId;
+    closeableIds.forEach((tabId: TabId) => {
+      const key = String(tabId);
+      this.webOpenedTabIds.delete(key);
+      this.webPointerPositionByTabId.delete(key);
+      this.lastFindTextByTabId.delete(key);
+      this.clearTabWebRuntimeState(tabId);
+      this.clearTabBrowserWebError(tabId);
+      this.invalidateTabFavicon(tabId);
+      this.faviconGenerationByTabId.delete(key);
+      this.faviconGenerationExpectedUrlByTabId.delete(key);
+      this.faviconGenerationAwaitingPageBeginByTabId.delete(key);
+      this.runtimeFaviconUrlByTabId.delete(key);
+      this.runtimeFaviconSourceByTabId.delete(key);
+      this.pendingFaviconUrlByTabId.delete(key);
+      this.faviconCaptureSequenceByTabId.delete(key);
+      this.navigationStateSettlingUntilByTabId.delete(key);
+      this.pendingNativeNavigationByTabId.delete(key);
+      this.nativeNavigationCommandSequenceByTabId.delete(key);
+      this.nativeNavigationCommandTokenByTabId.delete(key);
+      this.nativeNavigationCommandRuntimeRevisionByTabId.delete(key);
+      this.nativeNavigationInitialUrlByTabId.delete(key);
+      this.nativeNavigationTargetUrlByTabId.delete(key);
+      this.titleReceiveSequenceByTabId.delete(key);
+      this.releaseTabMediaBridge(tabId);
+      this.faviconDataUriByTabId.delete(key);
+      this.webViewManager.destroy(tabId);
+    });
+    this.closeTabContextMenu();
+    const nextState = this.viewModel.closeTabs(closeableIds);
+    const shouldLoadWeb = !nextState.showHome && previousActiveTabId !== nextState.activeTabId;
+    this.applyViewState(nextState, shouldLoadWeb);
+  }
 
-  private getTabContextTarget(): Tab | null { throw new Error('Pending patch implementation'); }
+  private getTabContextTarget(): Tab | null {
+    return this.viewState.tabs.find((tab: Tab) => String(tab.id) === this.tabContextTargetId) ?? null;
+  }
 
-  private buildTabContextMenuItems(tab: Tab): BrowserContextMenuItem[] { throw new Error('Pending patch implementation'); }
+  private buildTabContextMenuItems(tab: Tab): BrowserContextMenuItem[] {
+    const otherTabs = this.viewState.tabs.filter((item: Tab) => String(item.id) !== String(tab.id));
+    const targetIndex = this.viewState.tabs.findIndex((item: Tab) => String(item.id) === String(tab.id));
+    const rightTabs = targetIndex < 0 ? [] : this.viewState.tabs.slice(targetIndex + 1);
+    const canClose = this.viewModel.canCloseTab(tab.id);
+    return [
+      { id: 'new_tab', label: '新建标签页', leadingIcon: '+' },
+      // Always enabled: the tab's mute state is meaningful even while the page
+      // is silent, and a disabled entry made the control look broken on pages
+      // whose audio the kernel never reported.
+      {
+        id: 'mute_tab',
+        label: tab.muted ? '取消此网页静音' : '使此网页静音',
+        leadingIcon: tab.muted ? '🔊' : '🔇'
+      },
+      { id: 'close_tab', label: '关闭标签页', leadingIcon: '×', disabled: !canClose },
+      { id: 'close_other_tabs', label: '关闭其他标签页', leadingIcon: '⊗', disabled: otherTabs.length === 0 },
+      {
+        id: 'close_tabs_to_right',
+        label: '关闭右侧标签页',
+        leadingIcon: '▷',
+        disabled: rightTabs.length === 0
+      },
+      {
+        id: 'reopen_closed_tab',
+        label: '重新打开已关闭的标签页',
+        leadingIcon: '↶',
+        dividerBefore: true,
+        disabled: !this.viewModel.canRestoreLastClosedTab()
+      },
+    ];
+  }
 
-  private getTabContextMenuHeight(): number { throw new Error('Pending patch implementation'); }
+  private getTabContextMenuHeight(): number {
+    const dividerCount = this.tabContextMenuItems.filter((item: BrowserContextMenuItem) => item.dividerBefore).length;
+    const preferredHeight = (this.tabContextMenuItems.length * 40) + (dividerCount * 10) + 16;
+    return Math.min(360, Math.max(1, preferredHeight));
+  }
 
-  private resolveTabContextMenuPosition(position: TabContextMenuPosition): ContextMenuPosition { throw new Error('Pending patch implementation'); }
+  private resolveTabContextMenuPosition(position: TabContextMenuPosition): ContextMenuPosition {
+    const menuWidth = 248;
+    const menuHeight = this.getTabContextMenuHeight();
+    const width = Math.max(1, this.viewportWidth);
+    const height = Math.max(1, this.viewportHeight);
+    const maxX = Math.max(8, width - menuWidth - 8);
+    const maxY = Math.max(8, height - menuHeight - 8);
+    const rawX = Number.isFinite(position.x) && position.x >= 0 ? position.x : 8;
+    const rawY = Number.isFinite(position.y) && position.y >= 0 ? position.y : 40;
+    // A tab click normally lands inside the 40px tab strip. Put the menu just
+    // below the strip instead of covering the click target, while preserving
+    // the mouse's horizontal alignment. If there is no room below, place it
+    // above the pointer and clamp it to the page bounds.
+    const preferredY = rawY < 40 ? 40 : rawY + 2;
+    const y = preferredY + menuHeight <= height - 8 ? preferredY : rawY - menuHeight - 2;
+    return {
+      x: Math.max(8, Math.min(rawX, maxX)),
+      y: Math.max(8, Math.min(y, maxY)),
+    };
+  }
 
-  private handleTabContextMenu(tabId: TabId, index: number, position: TabContextMenuPosition): void { throw new Error('Pending patch implementation'); }
+  private handleTabContextMenu(tabId: TabId, index: number, position: TabContextMenuPosition): void {
+    const runtime = this.webViewManager.get(tabId);
+    if (runtime) {
+      this.syncTabMediaState(tabId, runtime);
+    }
+    const target = this.viewState.tabs.find((tab: Tab) => String(tab.id) === String(tabId));
+    if (!target) {
+      return;
+    }
+    if (this.showContextMenu) {
+      this.closeContextMenu();
+    }
+    this.closeMainMenu();
+    this.tabContextTargetId = String(tabId);
+    this.tabContextMenuItems = this.buildTabContextMenuItems(target);
+    const resolvedPosition = this.resolveTabContextMenuPosition(position);
+    this.tabContextMenuX = resolvedPosition.x;
+    this.tabContextMenuY = resolvedPosition.y;
+    this.showTabContextMenu = true;
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'TAB_CONTEXT_MENU_OPEN tab=%{public}s index=%{public}d x=%{public}d y=%{public}d ' +
+      'audible=%{public}s muted=%{public}s',
+      String(tabId), index, resolvedPosition.x, resolvedPosition.y,
+      String(target.audible), String(target.muted));
+  }
 
-  private closeTabContextMenu(): void { throw new Error('Pending patch implementation'); }
+  private closeTabContextMenu(): void {
+    this.showTabContextMenu = false;
+    this.tabContextTargetId = '';
+    this.tabContextMenuItems = [];
+  }
 
   private handleTabContextMenuSelect(item: BrowserContextMenuItem): void { throw new Error('Pending patch implementation'); }
 
