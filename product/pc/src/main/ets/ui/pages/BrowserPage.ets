@@ -2457,80 +2457,447 @@ export struct BrowserPage {
     this.tabContextMenuItems = [];
   }
 
-  private handleTabContextMenuSelect(item: BrowserContextMenuItem): void { throw new Error('Pending patch implementation'); }
+  private handleTabContextMenuSelect(item: BrowserContextMenuItem): void {
+    const target = this.getTabContextTarget();
+    const targetId = this.tabContextTargetId;
+    if (item.disabled) {
+      return;
+    }
+    this.closeTabContextMenu();
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'TAB_CONTEXT_MENU_SELECT item=%{public}s target=%{public}s', item.id, targetId);
+    if (item.id === 'new_tab') {
+      this.handleNewTab();
+      return;
+    }
+    if (item.id === 'reopen_closed_tab') {
+      this.handleRestoreClosedTab();
+      return;
+    }
+    if (!target) {
+      return;
+    }
+    if (item.id === 'close_tab') {
+      this.handleTabClose(target.id);
+      return;
+    }
+    if (item.id === 'close_other_tabs') {
+      const ids = this.viewState.tabs
+        .filter((tab: Tab) => String(tab.id) !== String(target.id))
+        .map((tab: Tab) => tab.id);
+      this.handleCloseTabSet(ids, 'close_other_tabs');
+      return;
+    }
+    if (item.id === 'close_tabs_to_right') {
+      const targetIndex = this.viewState.tabs.findIndex((tab: Tab) => String(tab.id) === String(target.id));
+      const ids = targetIndex < 0 ? [] : this.viewState.tabs.slice(targetIndex + 1).map((tab: Tab) => tab.id);
+      this.handleCloseTabSet(ids, 'close_tabs_to_right');
+      return;
+    }
+    if (item.id === 'mute_tab') {
+      this.handleTabMuteToggle(target);
+    }
+  }
 
-  private handleTabMuteIconClick(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private handleTabMuteIconClick(tabId: TabId): void {
+    const tab = this.viewState.tabs.find((item: Tab) => String(item.id) === String(tabId));
+    if (tab) {
+      this.handleTabMuteToggle(tab);
+    }
+  }
 
-  private handleTabMuteToggle(tab: Tab): void { throw new Error('Pending patch implementation'); }
+  private handleTabMuteToggle(tab: Tab): void {
+    const runtime = this.webViewManager.get(tab.id);
+    if (!runtime) {
+      this.showOperationToast('当前标签页尚未准备好');
+      return;
+    }
+    const nextMuted = !tab.muted;
+    try {
+      runtime.controller.setAudioMuted(nextMuted);
+      this.invalidatePendingStartupRestore('toggle_tab_mute');
+      this.applyViewState(this.viewModel.updateTabMute(tab.id, nextMuted), false);
+    } catch (_) {
+      this.showOperationToast('当前设备不支持网页静音');
+    }
+  }
 
-  private reapplyTabMuteToRuntime(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+  private reapplyTabMuteToRuntime(tabId: TabId, runtime: WebRuntime): void {
+    // ArkWeb applies muting per document. Re-assert the tab model's mute state
+    // on every accepted navigation, otherwise a muted tab can start playing
+    // audio again after the document swaps and the tab icon would be lying
+    // about the audio state. Unmuted tabs need no native call.
+    const tab = this.findTab(tabId);
+    if (!tab || !tab.muted) {
+      return;
+    }
+    try {
+      runtime.controller.setAudioMuted(true);
+    } catch (_) {
+      // Older devices may expose the enum but reject the controller call.
+    }
+  }
 
-  private ensureTabMediaBridge(tabId: TabId): TabMediaBridge { throw new Error('Pending patch implementation'); }
+  private ensureTabMediaBridge(tabId: TabId): TabMediaBridge {
+    // The bridge instance must be stable for as long as the tab lives: ArkWeb
+    // binds the proxy object when the Web component is created, and a swapped
+    // instance would leave the page talking to an orphan.
+    const key = String(tabId);
+    const existing = this.tabMediaBridges.get(key);
+    if (existing) {
+      return existing;
+    }
+    const bridge = new TabMediaBridge(key, (id: string, playing: boolean): void => {
+      this.handleTabMediaPlayingChanged(id, playing);
+    });
+    this.tabMediaBridges.set(key, bridge);
+    return bridge;
+  }
 
-  private releaseTabMediaBridge(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private releaseTabMediaBridge(tabId: TabId): void {
+    const key = String(tabId);
+    this.tabMediaBridges.delete(key);
+    this.mediaDomPlayingByTabId.delete(key);
+    this.mediaKernelPlayingByTabId.delete(key);
+    this.mediaProbeStateByTabId.delete(key);
+    this.mediaProbeSequenceByTabId.delete(key);
+  }
 
-  private handleTabMediaPlayingChanged(tabId: TabId, playing: boolean): void { throw new Error('Pending patch implementation'); }
+  private handleTabMediaPlayingChanged(tabId: TabId, playing: boolean): void {
+    const key = String(tabId);
+    if (this.mediaDomPlayingByTabId.get(key) === playing) {
+      return;
+    }
+    this.mediaDomPlayingByTabId.set(key, playing);
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'TAB_MEDIA_DOM_STATE tab=%{public}s playing=%{public}s', key, String(playing));
+    this.applyTabAudibleState(tabId);
+  }
 
-  private invalidateTabDomMediaState(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private invalidateTabDomMediaState(tabId: TabId): void {
+    // A new document starts a fresh copy of the injected monitor, so the answer
+    // the previous document gave is stale until the new one reports.
+    const key = String(tabId);
+    if (this.mediaDomPlayingByTabId.get(key) !== true) {
+      return;
+    }
+    this.mediaDomPlayingByTabId.set(key, false);
+    this.applyTabAudibleState(tabId);
+  }
 
-  private applyTabAudibleState(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private applyTabAudibleState(tabId: TabId): void {
+    // Two independent sources, unioned:
+    // - the kernel (getMediaPlaybackState / onAudioStateChanged) knows what is
+    //   actually audible, including in background tabs;
+    // - the in-page monitor knows whether an <audio>/<video> is running at all,
+    //   which is the only way to notice a video the page muted itself.
+    // Either one being true is enough for the tab to expose its mute control.
+    const key = String(tabId);
+    const audible = this.mediaKernelPlayingByTabId.get(key) === true ||
+      this.mediaDomPlayingByTabId.get(key) === true;
+    const tab = this.findTab(tabId);
+    if (!tab || tab.audible === audible) {
+      return;
+    }
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'TAB_MEDIA_STATE tab=%{public}s audible=%{public}s kernel=%{public}s dom=%{public}s',
+      key, String(audible), String(this.mediaKernelPlayingByTabId.get(key) === true),
+      String(this.mediaDomPlayingByTabId.get(key) === true));
+    this.applyViewState(this.viewModel.updateTabAudio(tabId, audible), false, false);
+  }
 
-  private handleTabAudioStateChanged(tabId: TabId, event: OnAudioStateChangedEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabAudioStateChanged(tabId: TabId, event: OnAudioStateChangedEvent): void {
+    // onAudioStateChanged is pushed by the kernel for every mounted Web
+    // component, so background tabs that start or stop making sound are
+    // reported too. The scheduled sweep below is only a fallback.
+    const key = String(tabId);
+    const audible = event.playing === true;
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'TAB_AUDIO_STATE tab=%{public}s playing=%{public}s', key, String(audible));
+    if (this.mediaKernelPlayingByTabId.get(key) === audible) {
+      return;
+    }
+    this.mediaKernelPlayingByTabId.set(key, audible);
+    this.applyTabAudibleState(tabId);
+  }
 
-  private syncTabMediaState(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+  private syncTabMediaState(tabId: TabId, runtime: WebRuntime): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    try {
+      const playbackState = runtime.controller.getMediaPlaybackState();
+      const key = String(tabId);
+      if (this.mediaProbeStateByTabId.get(key) !== playbackState) {
+        this.mediaProbeStateByTabId.set(key, playbackState);
+        hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+          'TAB_MEDIA_PROBE tab=%{public}s state=%{public}d', key, playbackState);
+      }
+      const audible = playbackState === webview.MediaPlaybackState.PLAYING;
+      if (this.mediaKernelPlayingByTabId.get(key) === audible) {
+        return;
+      }
+      this.mediaKernelPlayingByTabId.set(key, audible);
+      this.applyTabAudibleState(tabId);
+    } catch (error) {
+      // Older devices may expose the enum but reject the controller call. Log
+      // it instead of swallowing: a silent failure here leaves every tab
+      // without an audio indicator and looks exactly like a UI bug.
+      hilog.warn(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+        'TAB_MEDIA_STATE_FAILED tab=%{public}s error=%{public}s',
+        String(tabId), String(error));
+    }
+  }
 
-  private scheduleTabMediaProbe(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+  private scheduleTabMediaProbe(tabId: TabId, runtime: WebRuntime): void {
+    const key = String(tabId);
+    const sequence = (this.mediaProbeSequenceByTabId.get(key) ?? 0) + 1;
+    this.mediaProbeSequenceByTabId.set(key, sequence);
+    const pageGeneration = this.pageLifecycleGeneration;
+    setTimeout(() => {
+      if (!this.pageVisible || pageGeneration !== this.pageLifecycleGeneration ||
+        this.mediaProbeSequenceByTabId.get(key) !== sequence || !this.isCurrentTabRuntime(tabId, runtime)) {
+        return;
+      }
+      this.syncTabMediaState(tabId, runtime);
+      if (this.findTab(tabId) !== null) {
+        this.scheduleTabMediaProbe(tabId, runtime);
+      }
+    }, MEDIA_STATE_PROBE_INTERVAL_MS);
+  }
 
-  private handleRestoreClosedTab(): void { throw new Error('Pending patch implementation'); }
+  private handleRestoreClosedTab(): void {
+    this.invalidatePendingStartupRestore('restore_closed_tab');
+    const previousActiveTabId = this.viewState.activeTabId;
+    const nextState = this.viewModel.restoreLastClosedTab();
+    const shouldLoadWeb = !nextState.showHome && previousActiveTabId !== nextState.activeTabId;
+    this.closeTransientOverlays();
+    this.applyViewState(nextState, shouldLoadWeb);
+  }
 
-  private handleAddressDraftChange(value: string): void { throw new Error('Pending patch implementation'); }
+  private handleAddressDraftChange(value: string): void {
+    this.invalidatePendingStartupRestore('address_edit');
+    this.applyViewState(this.viewModel.updateAddressDraft(value), false);
+    this.refreshAddressSuggestions(value);
+  }
 
-  private handleAddressSubmit(value: string): void { throw new Error('Pending patch implementation'); }
+  private handleAddressSubmit(value: string): void {
+    this.invalidatePendingStartupRestore('address_submit');
+    this.exitSettingsOverlayForNavigation();
+    const trimmedValue = value.trim();
+    if (!trimmedValue) {
+      this.completeAddressEditing();
+      const nextState = this.viewModel.submitAddress('');
+      this.applyViewState(nextState, false);
+      return;
+    }
 
-  private handleAddressSuggestionSelect(suggestion: AddressSuggestion): void { throw new Error('Pending patch implementation'); }
+    this.completeAddressEditing();
+    const nextState = this.viewModel.submitAddress(value);
+    this.applyViewState(nextState, !nextState.showHome);
+    this.syncCurrentBookmarkState(nextState.currentUrl);
+  }
 
-  private handleBack(): void { throw new Error('Pending patch implementation'); }
+  private handleAddressSuggestionSelect(suggestion: AddressSuggestion): void {
+    this.invalidatePendingStartupRestore('address_suggestion_select');
+    this.completeAddressEditing();
+    if (suggestion.type === 'tab' && suggestion.targetTabId) {
+      const targetTab = this.viewState.tabs.find((tab: Tab) => String(tab.id) === String(suggestion.targetTabId));
+      if (targetTab) {
+        this.handleTabSelect(targetTab.id);
+        return;
+      }
+    }
+    const nextState = this.viewModel.submitAddress(suggestion.targetUrl);
+    this.applyViewState(nextState, !nextState.showHome);
+    this.syncCurrentBookmarkState(nextState.currentUrl);
+  }
 
-  private handleForward(): void { throw new Error('Pending patch implementation'); }
+  private handleBack(): void {
+    this.closeTransientOverlays();
+    this.exitSettingsOverlayForNavigation();
+    this.goBack();
+  }
 
-  private handleReload(): void { throw new Error('Pending patch implementation'); }
+  private handleForward(): void {
+    this.closeTransientOverlays();
+    this.exitSettingsOverlayForNavigation();
+    this.goForward();
+  }
 
-  private handleHome(): void { throw new Error('Pending patch implementation'); }
+  private handleReload(): void {
+    this.closeTransientOverlays();
+    this.exitSettingsOverlayForNavigation();
+    this.reload();
+  }
 
-  private startAddressEditing(): void { throw new Error('Pending patch implementation'); }
+  private handleHome(): void {
+    this.closeTransientOverlays();
+    this.exitSettingsOverlayForNavigation();
+    this.goHome();
+  }
 
-  private focusAddressBar(): void { throw new Error('Pending patch implementation'); }
+  private startAddressEditing(): void {
+    if (this.isAddressEditing) {
+      return;
+    }
+    if (this.showMainMenu) {
+      this.closeMainMenu();
+    }
+    if (this.showFindPanel) {
+      this.closeFindPanel();
+    }
+    this.addressText = this.viewState.currentUrl === 'about:blank' ? '' : this.viewState.currentUrl;
+    this.isAddressEditing = true;
+    // 全选交给 AddressBar 内部处理：editing 变化 → 等挂载 → 请求焦点 → onFocus 时 setTextSelection。
+    // 此处微任务 requestFocus 跑在渲染之前（TextInput 未挂载）会静默失败，不在此处做全选。
+    Promise.resolve().then(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(ADDRESS_BAR_INPUT_ID);
+      } catch (_) {
+      }
+    });
+  }
+
+  private focusAddressBar(): void {
+    this.closeTransientOverlays();
+    if (!this.isAddressEditing) {
+      this.startAddressEditing();
+    }
+    this.addressSelectionRevision += 1;
+    Promise.resolve().then(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(ADDRESS_BAR_INPUT_ID);
+      } catch (_) {
+      }
+    });
+  }
 
   // 启动后若落在空白新标签页/主页，地址栏自动进入编辑态（与手动新建标签页行为一致）。
   // 焦点落地仍由 AddressBar 的 editing watch → 延迟 requestFocus 兜底，此处只负责切入编辑态。
-  private focusAddressBarAfterStartup(state: BrowserPageViewState): void { throw new Error('Pending patch implementation'); }
+  private focusAddressBarAfterStartup(state: BrowserPageViewState): void {
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'STARTUP_FOCUS showHome=%{public}s editing=%{public}s',
+      String(state.showHome), String(this.isAddressEditing));
+    if (!state.showHome) {
+      return;
+    }
+    this.startAddressEditing();
+  }
 
-  private completeAddressEditing(): void { throw new Error('Pending patch implementation'); }
+  private completeAddressEditing(): void {
+    this.isAddressEditing = false;
+    this.clearAddressSuggestions();
+  }
 
-  private cancelAddressEditing(): void { throw new Error('Pending patch implementation'); }
+  private cancelAddressEditing(): void {
+    this.isAddressEditing = false;
+    this.addressText = this.viewState.addressText;
+    this.clearAddressSuggestions();
+  }
 
-  private getAddressDisplayText(): string { throw new Error('Pending patch implementation'); }
+  private getAddressDisplayText(): string {
+    if (this.showHome) {
+      return '';
+    }
+    return this.simplifyAddressForDisplay(this.viewState.currentUrl);
+  }
 
-  private simplifyAddressForDisplay(url: string): string { throw new Error('Pending patch implementation'); }
+  private simplifyAddressForDisplay(url: string): string {
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl || trimmedUrl === 'about:blank') {
+      return '';
+    }
 
-  private canToggleCurrentPageBookmark(): boolean { throw new Error('Pending patch implementation'); }
+    if (trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')) {
+      let simplifiedUrl = trimmedUrl.replace(/^https?:\/\//, '');
+      simplifiedUrl = simplifiedUrl.replace(/^www\./i, '');
+      if (simplifiedUrl.endsWith('/') && !simplifiedUrl.includes('?') && !simplifiedUrl.includes('#')) {
+        simplifiedUrl = simplifiedUrl.slice(0, simplifiedUrl.length - 1);
+      }
+      return simplifiedUrl;
+    }
 
-  private getCurrentBookmarkableUrl(): string { throw new Error('Pending patch implementation'); }
+    return trimmedUrl;
+  }
 
-  private resolveCurrentPageFaviconUrl(): string | undefined { throw new Error('Pending patch implementation'); }
+  private canToggleCurrentPageBookmark(): boolean {
+    const url = this.getCurrentBookmarkableUrl().trim().toLowerCase();
+    return url.startsWith('http://') || url.startsWith('https://');
+  }
 
-  private handleToggleCurrentPageBookmark(): void { throw new Error('Pending patch implementation'); }
+  private getCurrentBookmarkableUrl(): string {
+    const currentUrl = this.viewState.currentUrl.trim();
+    if (currentUrl && currentUrl !== 'about:blank') {
+      return currentUrl;
+    }
+    return this.webSrc.trim();
+  }
 
-  private resolveCurrentPageTitle(): string { throw new Error('Pending patch implementation'); }
+  private resolveCurrentPageFaviconUrl(): string | undefined {
+    const activeTab = this.viewState.tabs.find((tab) => String(tab.id) === this.viewState.activeTabId);
+    const cachedDataUri = this.faviconDataUriByTabId.get(String(activeTab?.id ?? ''));
+    if (cachedDataUri) {
+      return cachedDataUri;
+    }
+    return activeTab?.faviconUrl;
+  }
 
-  private syncCurrentBookmarkState(url: string): void { throw new Error('Pending patch implementation'); }
+  private handleToggleCurrentPageBookmark(): void {
+    const url = this.getCurrentBookmarkableUrl();
+    if (!this.canToggleCurrentPageBookmark()) {
+      return;
+    }
+    this.bookmarkManager.toggleBookmark(url, this.resolveCurrentPageTitle(), this.resolveCurrentPageFaviconUrl());
+    this.syncCurrentBookmarkState(url);
+  }
+
+  private resolveCurrentPageTitle(): string {
+    const activeTab = this.viewState.tabs.find((tab) => String(tab.id) === this.viewState.activeTabId);
+    if (activeTab && activeTab.title.trim().length > 0) {
+      return activeTab.title;
+    }
+    return this.viewState.currentUrl;
+  }
+
+  private syncCurrentBookmarkState(url: string): void {
+    const normalizedTargetUrl = url.trim().length > 0 ? url : this.getCurrentBookmarkableUrl();
+    this.currentPageBookmarked = this.bookmarkManager.isBookmarked(normalizedTargetUrl);
+  }
 
   /**
    * Star button entry. Chrome semantics: clicking the star when the page is
    * not bookmarked adds it immediately and opens the "已添加书签" dialog;
    * when already bookmarked it opens the same dialog as "修改书签".
    */
-  private openBookmarkEditDialogForCurrentPage(): void { throw new Error('Pending patch implementation'); }
+  private openBookmarkEditDialogForCurrentPage(): void {
+    if (!this.canToggleCurrentPageBookmark() || this.showBookmarkEditDialog) {
+      return;
+    }
+    const url = this.getCurrentBookmarkableUrl();
+    const existing = this.bookmarkManager.getBookmark(url);
+    let node = existing;
+    if (node) {
+      this.bookmarkEditDialogTitle = '修改书签';
+    } else {
+      node = this.bookmarkManager.addBookmark(url, this.resolveCurrentPageTitle(),
+        this.resolveCurrentPageFaviconUrl());
+      if (!node) {
+        return;
+      }
+      this.bookmarkEditDialogTitle = '已添加书签';
+    }
+    this.bookmarkEditNodeId = node.id;
+    this.bookmarkEditName = node.title;
+    this.bookmarkEditFolderId = node.parentId;
+    this.bookmarkEditFolderOptions = this.buildBookmarkEditFolderOptions();
+    this.bookmarkEditFolderIndex =
+      Math.max(0, this.bookmarkEditFolderOptions.findIndex((option: BookmarkEditFolderOption) =>
+        option.id === this.bookmarkEditFolderId));
+    this.updateBookmarkEditDialogAnchor();
+    this.syncCurrentBookmarkState(url);
+    this.showBookmarkEditDialog = true;
+  }
 
   /**
    * Anchor the popover right under the address-bar star. Coordinates come
@@ -2538,162 +2905,1361 @@ export struct BrowserPage {
    * position()), and the web-area Stack spans the whole window, so window
    * coordinates apply directly. Falls back below the toolbar.
    */
-  private updateBookmarkEditDialogAnchor(): void { throw new Error('Pending patch implementation'); }
-
-  private getBookmarkEditDialogWidth(): number { throw new Error('Pending patch implementation'); }
-
-  private buildBookmarkEditFolderOptions(): BookmarkEditFolderOption[] { throw new Error('Pending patch implementation'); }
-
-  private confirmBookmarkEditDialog(): void { throw new Error('Pending patch implementation'); }
-
-  private removeBookmarkFromEditDialog(): void { throw new Error('Pending patch implementation'); }
-
-  private closeBookmarkEditDialog(): void { throw new Error('Pending patch implementation'); }
-
-  private clearAddressSuggestions(): void { throw new Error('Pending patch implementation'); }
-
-  private hasAddressSuggestions(): boolean { throw new Error('Pending patch implementation'); }
-
-  private getHighlightedAddressSuggestion(): AddressSuggestion | null { throw new Error('Pending patch implementation'); }
-
-  private getSelectedAddressSuggestionId(): string { throw new Error('Pending patch implementation'); }
-
-  private moveAddressSuggestionSelection(step: number): void { throw new Error('Pending patch implementation'); }
-
-  private handleAddressSuggestionKeyEvent(event: KeyEvent): boolean { throw new Error('Pending patch implementation'); }
-
-  private isShiftPressed(event: KeyEvent): boolean { throw new Error('Pending patch implementation'); }
-
-  private refreshAddressSuggestions(value: string): void { throw new Error('Pending patch implementation'); }
-
-  private recordTabPageHistory(tabId: TabId, url: string, title?: string): void { throw new Error('Pending patch implementation'); }
-
-  private isHttpUrl(url: string): boolean { throw new Error('Pending patch implementation'); }
-
-  private isAboutBlankUrl(url: string): boolean { throw new Error('Pending patch implementation'); }
-
-  private findTab(tabId: TabId): Tab | null { throw new Error('Pending patch implementation'); }
-
-  private handleKeyEvent(event: KeyEvent): boolean { throw new Error('Pending patch implementation'); }
-
-  private handleFindPanelKeyEvent(event: KeyEvent): boolean { throw new Error('Pending patch implementation'); }
-
-  private handleMainMenuKeyEvent(event: KeyEvent): boolean { throw new Error('Pending patch implementation'); }
-
-  private getEnabledMainMenuItems(): BrowserMenuItem[] { throw new Error('Pending patch implementation'); }
-
-  private getDefaultMainMenuItemId(): string { throw new Error('Pending patch implementation'); }
-
-  private getActiveMainMenuItem(): BrowserMenuItem | null { throw new Error('Pending patch implementation'); }
-
-  private moveMainMenuHighlight(step: number): void { throw new Error('Pending patch implementation'); }
-
-  private syncMainMenuSubMenuForActiveItem(): void { throw new Error('Pending patch implementation'); }
-
-  private openMainMenu(): void { throw new Error('Pending patch implementation'); }
-
-  private closeMainMenu(): void { throw new Error('Pending patch implementation'); }
-
-  private updateMainMenuHover(item: BrowserMenuItem): void { throw new Error('Pending patch implementation'); }
-
-  private handleMainMenuSelect(item: BrowserMenuItem): void { throw new Error('Pending patch implementation'); }
-
-  private getEnabledBookmarksSubMenuItems(): BrowserMenuItem[] { throw new Error('Pending patch implementation'); }
-
-  private getActiveBookmarksSubMenuItem(): BrowserMenuItem | null { throw new Error('Pending patch implementation'); }
-
-  private openBookmarksSubMenu(): void { throw new Error('Pending patch implementation'); }
-
-  private closeBookmarksSubMenu(): void { throw new Error('Pending patch implementation'); }
-
-  private moveBookmarksSubMenuHighlight(step: number): void { throw new Error('Pending patch implementation'); }
-
-  private updateBookmarksSubMenuHover(item: BrowserMenuItem): void { throw new Error('Pending patch implementation'); }
-
-  private handleBookmarksSubMenuSelect(item: BrowserMenuItem): void { throw new Error('Pending patch implementation'); }
-
-  private toggleBookmarkBar(): void { throw new Error('Pending patch implementation'); }
-
-  private getEnabledUaSubMenuItems(): BrowserMenuItem[] { throw new Error('Pending patch implementation'); }
-
-  private getActiveUaSubMenuItem(): BrowserMenuItem | null { throw new Error('Pending patch implementation'); }
-
-  private openUaSubMenu(): void { throw new Error('Pending patch implementation'); }
-
-  private closeUaSubMenu(): void { throw new Error('Pending patch implementation'); }
-
-  private moveUaSubMenuHighlight(step: number): void { throw new Error('Pending patch implementation'); }
-
-  private updateUaSubMenuHover(item: BrowserMenuItem): void { throw new Error('Pending patch implementation'); }
-
-  private handleUaSubMenuSelect(item: BrowserMenuItem): void { throw new Error('Pending patch implementation'); }
-
-  private restartWebRuntimesForUaMode(): void { throw new Error('Pending patch implementation'); }
-
-  private applyUserAgentToAllRuntimes(): number { throw new Error('Pending patch implementation'); }
-
-  private reapplyPageRuntimeVisualState(): void { throw new Error('Pending patch implementation'); }
-
-  private applyPageZoom(): void { throw new Error('Pending patch implementation'); }
-
-  private adjustPageZoom(step: number): void { throw new Error('Pending patch implementation'); }
-
-  private resetPageZoom(): void { throw new Error('Pending patch implementation'); }
-
-  private clampPageZoomPercent(scale: number): number { throw new Error('Pending patch implementation'); }
-
-  private normalizePageScalePercent(scale: number): number { throw new Error('Pending patch implementation'); }
-
-  private resolveCurrentPageFactor(): number { throw new Error('Pending patch implementation'); }
-
-  private resolveTargetZoomPercent(): number { throw new Error('Pending patch implementation'); }
-
-  private openFindPanel(): void { throw new Error('Pending patch implementation'); }
-
-  private closeFindPanel(): void { throw new Error('Pending patch implementation'); }
-
-  private updateFindText(value: string): void { throw new Error('Pending patch implementation'); }
-
-  private applyPageFindHighlights(): void { throw new Error('Pending patch implementation'); }
-
-  private countFindMatches(keyword: string): number { throw new Error('Pending patch implementation'); }
-
-  private focusPageFindResult(nextIndex: number, forward: boolean): void { throw new Error('Pending patch implementation'); }
-
-  private focusNextFindResult(): void { throw new Error('Pending patch implementation'); }
-
-  private focusPrevFindResult(): void { throw new Error('Pending patch implementation'); }
-
-  private openFindDirection(forward: boolean): void { throw new Error('Pending patch implementation'); }
-
-  private getFilteredTabSearchTabs(): Tab[] { throw new Error('Pending patch implementation'); }
-
-  private openTabSearch(): void { throw new Error('Pending patch implementation'); }
-
-  private closeTabSearch(): void { throw new Error('Pending patch implementation'); }
-
-  private updateTabSearchQuery(value: string): void { throw new Error('Pending patch implementation'); }
-
-  private moveTabSearchHighlight(step: number): void { throw new Error('Pending patch implementation'); }
-
-  private selectTabSearchResult(tab: Tab): void { throw new Error('Pending patch implementation'); }
-
-  private selectActiveTabSearchResult(): void { throw new Error('Pending patch implementation'); }
-
-  private handleTabSearchKeyEvent(event: KeyEvent): boolean { throw new Error('Pending patch implementation'); }
-
-  private getTabSearchWidth(): number { throw new Error('Pending patch implementation'); }
+  private updateBookmarkEditDialogAnchor(): void {
+    const dialogWidth = this.getBookmarkEditDialogWidth();
+    const fallbackRight = this.viewportWidth - 40;
+    const fallbackBottom = 90;
+    const right = this.starAnchorRight > 0 ? this.starAnchorRight : fallbackRight;
+    const bottom = this.starAnchorBottom > 0 ? this.starAnchorBottom : fallbackBottom;
+    this.bookmarkEditAnchorX = Math.max(12, Math.min(right - dialogWidth, this.viewportWidth - dialogWidth - 12));
+    this.bookmarkEditAnchorY = Math.max(0, bottom + 6);
+  }
+
+  private getBookmarkEditDialogWidth(): number {
+    return Math.min(360, Math.max(280, this.viewportWidth - 24));
+  }
+
+  private buildBookmarkEditFolderOptions(): BookmarkEditFolderOption[] {
+    const options: BookmarkEditFolderOption[] = [{
+      id: BookmarkManager.ROOT_FOLDER_ID,
+      label: '书签栏',
+    }];
+    const appendFolders = (nodes: BookmarkTreeNode[], depth: number): void => {
+      nodes.forEach((node: BookmarkTreeNode) => {
+        if (node.type !== 'folder') {
+          return;
+        }
+        const indent = depth > 1 ? '　'.repeat(depth - 1) : '';
+        options.push({ id: node.id, label: `${indent}${node.title}` });
+        appendFolders(node.children, depth + 1);
+      });
+    };
+    appendFolders(this.bookmarkManager.listTree(), 1);
+    return options;
+  }
+
+  private confirmBookmarkEditDialog(): void {
+    const node = this.bookmarkManager.getBookmarkById(this.bookmarkEditNodeId);
+    if (node && !node.isFolder) {
+      const newTitle = this.bookmarkEditName.trim();
+      if (newTitle.length > 0 && newTitle !== node.title) {
+        this.bookmarkManager.updateBookmark(node.id, newTitle, node.url);
+      }
+      if (this.bookmarkEditFolderId !== node.parentId) {
+        this.bookmarkManager.moveNode(node.id, this.bookmarkEditFolderId);
+      }
+      this.flushBookmarkMutation('edit-dialog', node.id);
+    }
+    this.syncCurrentBookmarkState(this.getCurrentBookmarkableUrl());
+    this.closeBookmarkEditDialog();
+  }
+
+  private removeBookmarkFromEditDialog(): void {
+    if (this.bookmarkEditNodeId) {
+      this.bookmarkManager.removeBookmarkById(this.bookmarkEditNodeId);
+      this.flushBookmarkMutation('edit-dialog-remove', this.bookmarkEditNodeId);
+    }
+    this.syncCurrentBookmarkState(this.getCurrentBookmarkableUrl());
+    this.closeBookmarkEditDialog();
+  }
+
+  private closeBookmarkEditDialog(): void {
+    this.showBookmarkEditDialog = false;
+    this.bookmarkEditNodeId = '';
+    this.bookmarkEditName = '';
+    this.bookmarkEditFolderId = BookmarkManager.ROOT_FOLDER_ID;
+    this.bookmarkEditFolderIndex = 0;
+    this.bookmarkEditFolderOptions = [];
+  }
+
+  private clearAddressSuggestions(): void {
+    this.addressSuggestionRequestId = this.addressSuggestionRequestId + 1;
+    this.addressSuggestions = [];
+    this.activeAddressSuggestionIndex = -1;
+    this.showAddressSuggestions = false;
+  }
+
+  private hasAddressSuggestions(): boolean {
+    return this.showAddressSuggestions && this.addressSuggestions.length > 0;
+  }
+
+  private getHighlightedAddressSuggestion(): AddressSuggestion | null {
+    if (!this.hasAddressSuggestions()) {
+      return null;
+    }
+    if (this.activeAddressSuggestionIndex < 0 || this.activeAddressSuggestionIndex >= this.addressSuggestions.length) {
+      return null;
+    }
+    return this.addressSuggestions[this.activeAddressSuggestionIndex];
+  }
+
+  private getSelectedAddressSuggestionId(): string {
+    const highlightedSuggestion = this.getHighlightedAddressSuggestion();
+    return highlightedSuggestion ? highlightedSuggestion.id : '';
+  }
+
+  private moveAddressSuggestionSelection(step: number): void {
+    if (!this.hasAddressSuggestions()) {
+      return;
+    }
+
+    const count = this.addressSuggestions.length;
+    if (this.activeAddressSuggestionIndex < 0) {
+      this.activeAddressSuggestionIndex = step > 0 ? 0 : count - 1;
+      return;
+    }
+
+    let nextIndex = this.activeAddressSuggestionIndex + step;
+    if (nextIndex < 0) {
+      nextIndex = count - 1;
+    } else if (nextIndex >= count) {
+      nextIndex = 0;
+    }
+    this.activeAddressSuggestionIndex = nextIndex;
+  }
+
+  private handleAddressSuggestionKeyEvent(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down || !this.hasAddressSuggestions()) {
+      return false;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN) {
+      this.moveAddressSuggestionSelection(1);
+      return true;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP) {
+      this.moveAddressSuggestionSelection(-1);
+      return true;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER) {
+      const highlightedSuggestion = this.getHighlightedAddressSuggestion();
+      if (highlightedSuggestion) {
+        this.handleAddressSuggestionSelect(highlightedSuggestion);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private isShiftPressed(event: KeyEvent): boolean {
+    if (event.getModifierKeyState) {
+      try {
+        return event.getModifierKeyState(['shift']);
+      } catch (_) {
+      }
+    }
+    return false;
+  }
+
+  private refreshAddressSuggestions(value: string): void {
+    const trimmedValue = value.trim();
+    if (!trimmedValue) {
+      this.clearAddressSuggestions();
+      return;
+    }
+
+    // A new input value invalidates keyboard selection from the previous
+    // result set. Plain Enter must submit the typed value, not switch tabs.
+    this.activeAddressSuggestionIndex = -1;
+    const requestId = this.addressSuggestionRequestId + 1;
+    this.addressSuggestionRequestId = requestId;
+    this.addressBarService.querySuggestions(trimmedValue, this.viewState.tabs, 6, this.viewState.isPrivate)
+      .then((suggestions: AddressSuggestion[]) => {
+        if (this.addressSuggestionRequestId !== requestId || !this.isAddressEditing) {
+          return;
+        }
+        this.addressSuggestions = suggestions;
+        this.activeAddressSuggestionIndex = -1;
+        this.showAddressSuggestions = suggestions.length > 0;
+      })
+      .catch(() => {
+        if (this.addressSuggestionRequestId !== requestId || !this.isAddressEditing) {
+          return;
+        }
+        this.addressSuggestions = [];
+        this.activeAddressSuggestionIndex = -1;
+        this.showAddressSuggestions = false;
+      });
+  }
+
+  private recordTabPageHistory(tabId: TabId, url: string, title?: string): void {
+    const tab = this.findTab(tabId);
+    if (!tab || tab.isPrivate || !this.isHttpUrl(url)) {
+      return;
+    }
+    // “清除浏览数据”触发的自动刷新：跳过这一次回写，避免刚清空的历史记录
+    // 被刷新动作当场重建。一次性消费。
+    const skipKey = String(tabId);
+    if (this.skipNextHistoryRecordTabIds.has(skipKey)) {
+      this.skipNextHistoryRecordTabIds.delete(skipKey);
+      return;
+    }
+    this.addressBarService.recordVisit(url, title, false)
+      .catch(() => {
+      });
+    this.bookmarkManager.refreshBookmark(
+      url,
+      title,
+      // The tab's /favicon.ico value is only a rendering fallback. Never use
+      // it to overwrite a previously persisted favicon while a real PixelMap
+      // is still being captured.
+      this.faviconDataUriByTabId.get(String(tabId)),
+    );
+  }
+
+  private isHttpUrl(url: string): boolean {
+    return /^https?:\/\//i.test(url.trim());
+  }
+
+  private isAboutBlankUrl(url: string): boolean {
+    const normalized = url.trim().toLowerCase();
+    return normalized === 'about:blank' || normalized.startsWith('about:blank?') ||
+      normalized.startsWith('about:blank#');
+  }
+
+  private findTab(tabId: TabId): Tab | null {
+    return this.viewState.tabs.find((tab: Tab) => String(tab.id) === String(tabId)) ?? null;
+  }
+
+  private handleKeyEvent(event: KeyEvent): boolean {
+    if (this.showJavaScriptDialog) {
+      if (event.type !== KeyType.Down) {
+        return true;
+      }
+      if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        this.resolveJavaScriptDialog(false);
+        return true;
+      }
+      if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER) {
+        this.resolveJavaScriptDialog(true);
+        return true;
+      }
+      return true;
+    }
+
+    if (this.isAddressEditing) {
+      if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        if (this.hasAddressSuggestions()) {
+          this.clearAddressSuggestions();
+        } else {
+          this.cancelAddressEditing();
+        }
+        return true;
+      }
+
+      if (this.handleAddressSuggestionKeyEvent(event)) {
+        return true;
+      }
+
+      const action = this.shortcutManager.resolve(event, this.viewState.tabs, this.viewState.activeTabId);
+      if (!action) {
+        return false;
+      }
+
+      this.applyShortcutAction(action);
+      return true;
+    }
+
+    if (this.showPermissionDialog) {
+      if (event.type !== KeyType.Down) {
+        return true;
+      }
+      if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+        if (!this.permissionDecisionPending) {
+          this.permissionManager.dismissActiveRequest();
+        }
+        return true;
+      }
+      if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER) {
+        if (!this.permissionDecisionPending) {
+          this.handlePermissionDialogDecision();
+        }
+        return true;
+      }
+      return true;
+    }
+
+    if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+      if (this.showBookmarkEditDialog) {
+        this.closeBookmarkEditDialog();
+        return true;
+      }
+      if (this.showBookmarkRenameDialog) {
+        this.cancelBookmarkRename();
+        return true;
+      }
+      if (this.showBookmarkDeleteDialog) {
+        this.cancelBookmarkDelete();
+        return true;
+      }
+      if (this.bookmarkFolderMenuItems.length > 0) {
+        this.closeBookmarkFolderMenu();
+        return true;
+      }
+      if (this.showBookmarkContextMenu) {
+        this.closeBookmarkContextMenu();
+        return true;
+      }
+      if (this.showTabContextMenu) {
+        this.closeTabContextMenu();
+        return true;
+      }
+      if (this.showContextMenu) {
+        this.closeContextMenu();
+        return true;
+      }
+    }
+
+    if (this.handleTabSearchKeyEvent(event)) {
+      return true;
+    }
+
+    if (this.handleFindPanelKeyEvent(event)) {
+      return true;
+    }
+
+    if (this.handleMainMenuKeyEvent(event)) {
+      return true;
+    }
+
+    if (this.handleAddressSuggestionKeyEvent(event)) {
+      return true;
+    }
+
+    const action = this.shortcutManager.resolve(event, this.viewState.tabs, this.viewState.activeTabId);
+    if (!action) {
+      return false;
+    }
+
+    this.applyShortcutAction(action);
+    return true;
+  }
+
+  private handleFindPanelKeyEvent(event: KeyEvent): boolean {
+    if (!this.showFindPanel || event.type !== KeyType.Down) {
+      return false;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+      this.closeFindPanel();
+      return true;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER) {
+      if (this.isShiftPressed(event)) {
+        this.focusPrevFindResult();
+      } else {
+        this.focusNextFindResult();
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private handleMainMenuKeyEvent(event: KeyEvent): boolean {
+    if (!this.showMainMenu || event.type !== KeyType.Down) {
+      return false;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+      this.closeMainMenu();
+      return true;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN) {
+      if (this.showUaSubMenu) {
+        this.moveUaSubMenuHighlight(1);
+      } else if (this.showBookmarksSubMenu) {
+        this.moveBookmarksSubMenuHighlight(1);
+      } else {
+        this.moveMainMenuHighlight(1);
+      }
+      return true;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP) {
+      if (this.showUaSubMenu) {
+        this.moveUaSubMenuHighlight(-1);
+      } else if (this.showBookmarksSubMenu) {
+        this.moveBookmarksSubMenuHighlight(-1);
+      } else {
+        this.moveMainMenuHighlight(-1);
+      }
+      return true;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT) {
+      const item = this.getActiveMainMenuItem();
+      if (item && item.id === 'bookmarks') {
+        this.openBookmarksSubMenu();
+        return true;
+      }
+      if (item && item.id === 'ua') {
+        this.openUaSubMenu();
+        return true;
+      }
+      return false;
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_LEFT) {
+      if (this.showUaSubMenu) {
+        this.closeUaSubMenu();
+        return true;
+      }
+      if (this.showBookmarksSubMenu) {
+        this.closeBookmarksSubMenu();
+        return true;
+      }
+    }
+
+    if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER) {
+      if (this.showUaSubMenu) {
+        const uaSubMenuItem = this.getActiveUaSubMenuItem();
+        if (uaSubMenuItem) {
+          this.handleUaSubMenuSelect(uaSubMenuItem);
+        }
+        return true;
+      }
+
+      if (this.showBookmarksSubMenu) {
+        const subMenuItem = this.getActiveBookmarksSubMenuItem();
+        if (subMenuItem) {
+          this.handleBookmarksSubMenuSelect(subMenuItem);
+        }
+        return true;
+      }
+
+      const item = this.getActiveMainMenuItem();
+      if (item) {
+        if (item.id === 'zoom') {
+          return true;
+        }
+        this.handleMainMenuSelect(item);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private getEnabledMainMenuItems(): BrowserMenuItem[] {
+    return this.getResolvedMainMenuItems().filter((item: BrowserMenuItem) => !item.disabled);
+  }
+
+  private getDefaultMainMenuItemId(): string {
+    const items = this.getEnabledMainMenuItems();
+    return items.length > 0 ? items[0].id : '';
+  }
+
+  private getActiveMainMenuItem(): BrowserMenuItem | null {
+    const item = this.getResolvedMainMenuItems().find(
+      (entry: BrowserMenuItem) => entry.id === this.mainMenuActiveItemId
+    );
+    return item ? item : null;
+  }
+
+  private moveMainMenuHighlight(step: number): void {
+    const items = this.getEnabledMainMenuItems();
+    if (items.length === 0) {
+      this.mainMenuActiveItemId = '';
+      return;
+    }
+
+    const currentIndex = items.findIndex((item: BrowserMenuItem) => item.id === this.mainMenuActiveItemId);
+    if (currentIndex === -1) {
+      this.mainMenuActiveItemId = items[0].id;
+      this.syncMainMenuSubMenuForActiveItem();
+      return;
+    }
+
+    const nextIndex = (currentIndex + step + items.length) % items.length;
+    this.mainMenuActiveItemId = items[nextIndex].id;
+    this.syncMainMenuSubMenuForActiveItem();
+  }
+
+  private syncMainMenuSubMenuForActiveItem(): void {
+    const item = this.getActiveMainMenuItem();
+    if (!item) {
+      this.closeBookmarksSubMenu();
+      this.closeUaSubMenu();
+      return;
+    }
+    if (item.id === 'bookmarks') {
+      this.closeUaSubMenu();
+      this.openBookmarksSubMenu();
+      return;
+    }
+    if (item.id === 'ua') {
+      this.closeBookmarksSubMenu();
+      this.openUaSubMenu();
+      return;
+    }
+    this.closeBookmarksSubMenu();
+    this.closeUaSubMenu();
+  }
+
+  private openMainMenu(): void {
+    this.cancelAddressEditing();
+    if (this.showFindPanel) {
+      this.closeFindPanel();
+    }
+    if (this.showMainMenu) {
+      this.closeMainMenu();
+    }
+    this.showMainMenu = true;
+    this.mainMenuActiveItemId = this.getDefaultMainMenuItemId();
+    this.closeBookmarksSubMenu();
+    this.closeUaSubMenu();
+  }
+
+  private closeMainMenu(): void {
+    this.showMainMenu = false;
+    this.mainMenuActiveItemId = '';
+    this.closeBookmarksSubMenu();
+    this.closeUaSubMenu();
+  }
+
+  private updateMainMenuHover(item: BrowserMenuItem): void {
+    if (item.disabled || item.hoverHighlightDisabled === true) {
+      return;
+    }
+    this.mainMenuActiveItemId = item.id;
+    if (item.id === 'bookmarks') {
+      this.closeUaSubMenu();
+      this.openBookmarksSubMenu();
+      return;
+    }
+    if (item.id === 'ua') {
+      this.closeBookmarksSubMenu();
+      this.openUaSubMenu();
+      return;
+    }
+    this.closeBookmarksSubMenu();
+    this.closeUaSubMenu();
+  }
+
+  private handleMainMenuSelect(item: BrowserMenuItem): void {
+    if (item.disabled) {
+      return;
+    }
+
+    if (item.id === 'zoom') {
+      return;
+    }
+
+    if (item.id === 'bookmarks') {
+      this.mainMenuActiveItemId = item.id;
+      this.closeUaSubMenu();
+      this.openBookmarksSubMenu();
+      return;
+    }
+
+    if (item.id === 'ua') {
+      this.mainMenuActiveItemId = item.id;
+      this.closeBookmarksSubMenu();
+      this.openUaSubMenu();
+      return;
+    }
+
+    this.closeMainMenu();
+
+    if (item.id === 'new_tab') {
+      this.handleNewTab();
+      return;
+    }
+
+    if (item.id === 'new_window') {
+      this.handleNewWindow();
+      return;
+    }
+
+    // 暂时预留，后期完善：无痕窗口命令当前不会从主菜单产生。
+
+    if (item.id === 'history') {
+      this.openHistoryManager();
+      return;
+    }
+
+    if (item.id === 'downloads') {
+      this.openDownloadsManager();
+      return;
+    }
+
+    if (item.id === 'find_in_page') {
+      this.openFindPanel();
+      return;
+    }
+
+    if (item.id === 'print') {
+      this.printCurrentPage();
+      return;
+    }
+
+    if (item.id === 'save_page_as') {
+      this.saveCurrentPage();
+      return;
+    }
+
+    if (item.id === 'exit') {
+      this.onCloseWindow();
+      return;
+    }
+
+    if (item.id === 'settings') {
+      this.settingsSectionId = 'search-engine';
+      this.navigateToRoute(AppRouter.settings);
+    }
+  }
+
+  private getEnabledBookmarksSubMenuItems(): BrowserMenuItem[] {
+    return this.getResolvedBookmarksSubMenuItems().filter((item: BrowserMenuItem) => !item.disabled);
+  }
+
+  private getActiveBookmarksSubMenuItem(): BrowserMenuItem | null {
+    const item = this.getResolvedBookmarksSubMenuItems().find(
+      (entry: BrowserMenuItem) => entry.id === this.bookmarksSubMenuActiveItemId
+    );
+    return item ? item : null;
+  }
+
+  private openBookmarksSubMenu(): void {
+    this.showBookmarksSubMenu = true;
+    this.updateBookmarksSubMenuAnchor();
+    const items = this.getEnabledBookmarksSubMenuItems();
+    if (!this.bookmarksSubMenuActiveItemId && items.length > 0) {
+      this.bookmarksSubMenuActiveItemId = items[0].id;
+    }
+  }
+
+  private closeBookmarksSubMenu(): void {
+    this.showBookmarksSubMenu = false;
+    this.bookmarksSubMenuActiveItemId = '';
+  }
+
+  private moveBookmarksSubMenuHighlight(step: number): void {
+    const items = this.getEnabledBookmarksSubMenuItems();
+    if (items.length === 0) {
+      this.bookmarksSubMenuActiveItemId = '';
+      return;
+    }
+
+    const currentIndex = items.findIndex((item: BrowserMenuItem) => item.id === this.bookmarksSubMenuActiveItemId);
+    if (currentIndex === -1) {
+      this.bookmarksSubMenuActiveItemId = items[0].id;
+      return;
+    }
+
+    const nextIndex = (currentIndex + step + items.length) % items.length;
+    this.bookmarksSubMenuActiveItemId = items[nextIndex].id;
+  }
+
+  private updateBookmarksSubMenuHover(item: BrowserMenuItem): void {
+    if (item.disabled) {
+      return;
+    }
+    this.bookmarksSubMenuActiveItemId = item.id;
+  }
+
+  private handleBookmarksSubMenuSelect(item: BrowserMenuItem): void {
+    if (item.disabled) {
+      return;
+    }
+
+    if (item.id === 'bookmarks_manager') {
+      // Open the bookmarks manager inside the Settings shell so the menu entry
+      // uses the same layout and navigation as the Settings sidebar.
+      this.settingsSectionId = 'bookmarks-manager';
+      this.closeMainMenu();
+      this.navigateToRoute(AppRouter.settings);
+      return;
+    }
+
+    if (item.id === 'toggle_page_bookmark') {
+      this.closeMainMenu();
+      this.handleToggleCurrentPageBookmark();
+      return;
+    }
+
+    if (item.id === 'show_bookmark_bar') {
+      this.toggleBookmarkBar();
+    }
+  }
+
+  private toggleBookmarkBar(): void {
+    this.showBookmarkBar = !this.showBookmarkBar;
+    if (this.showMainMenu) {
+      this.closeMainMenu();
+    }
+  }
+
+  private getEnabledUaSubMenuItems(): BrowserMenuItem[] {
+    return this.getResolvedUaSubMenuItems().filter((item: BrowserMenuItem) => !item.disabled);
+  }
+
+  private getActiveUaSubMenuItem(): BrowserMenuItem | null {
+    const item = this.getResolvedUaSubMenuItems().find(
+      (entry: BrowserMenuItem) => entry.id === this.uaSubMenuActiveItemId
+    );
+    return item ? item : null;
+  }
+
+  private openUaSubMenu(): void {
+    this.showUaSubMenu = true;
+    this.updateUaSubMenuAnchor();
+    const items = this.getEnabledUaSubMenuItems();
+    if (!this.uaSubMenuActiveItemId && items.length > 0) {
+      this.uaSubMenuActiveItemId = items[0].id;
+    }
+  }
+
+  private closeUaSubMenu(): void {
+    this.showUaSubMenu = false;
+    this.uaSubMenuActiveItemId = '';
+  }
+
+  private moveUaSubMenuHighlight(step: number): void {
+    const items = this.getEnabledUaSubMenuItems();
+    if (items.length === 0) {
+      this.uaSubMenuActiveItemId = '';
+      return;
+    }
+    const currentIndex = items.findIndex((item: BrowserMenuItem) => item.id === this.uaSubMenuActiveItemId);
+    if (currentIndex === -1) {
+      this.uaSubMenuActiveItemId = items[0].id;
+      return;
+    }
+    const nextIndex = (currentIndex + step + items.length) % items.length;
+    this.uaSubMenuActiveItemId = items[nextIndex].id;
+  }
+
+  private updateUaSubMenuHover(item: BrowserMenuItem): void {
+    if (item.disabled) {
+      return;
+    }
+    this.uaSubMenuActiveItemId = item.id;
+  }
+
+  private handleUaSubMenuSelect(item: BrowserMenuItem): void {
+    if (item.disabled) {
+      return;
+    }
+    const nextMode = this.uaManager.normalizeMode(item.id);
+    if (nextMode !== this.selectedUaMode) {
+      this.selectedUaMode = nextMode;
+      // 持久化 UA 选择，重启后由 settingsListener 同步回来（见 applyBrowserSettingsChange）。
+      SettingsManager.getInstance().updateSettings({ uaMode: nextMode });
+      hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+        'UA_SWITCH mode=%{public}s action=recreate_web_context', nextMode);
+      this.restartWebRuntimesForUaMode();
+    }
+    this.closeMainMenu();
+  }
+
+  private restartWebRuntimesForUaMode(): void {
+    const activeTab = this.findTab(this.viewState.activeTabId);
+    if (activeTab && activeTab.loadState !== 'home' && activeTab.url.trim().length > 0) {
+      this.applyViewState(this.viewModel.reloadActiveTab(), false, false);
+    }
+
+    // setCustomUserAgent is scoped to a Web context. Recreate the contexts so
+    // the very first request after switching UA is guaranteed to carry the
+    // selected value; this also resets servers' responsive negotiation.
+    this.viewState.tabs.forEach((tab: Tab) => {
+      this.cancelPendingNativeNavigation(tab.id, 'ua_runtime_recreate');
+      this.navigationStateSettlingUntilByTabId.delete(String(tab.id));
+      const state = this.getTabWebRuntimeState(tab.id);
+      state.controllerAttached = false;
+      state.pendingUrl = tab.loadState === 'home' ? '' : tab.url.trim();
+      state.requestedUrl = state.pendingUrl;
+      state.committedUrl = '';
+      state.loadedUrl = '';
+      state.lastError = '';
+      if (state.pendingUrl.length > 0) {
+        this.markTabLoadRequested(tab.id, state.pendingUrl);
+        state.pendingUrl = tab.url.trim();
+      }
+    });
+    this.webViewManager.destroyAll();
+    this.uaRenderRevision += 1;
+  }
+
+  private applyUserAgentToAllRuntimes(): number {
+    let appliedCount = 0;
+    this.viewState.tabs.forEach((tab: Tab) => {
+      const runtime = this.webViewManager.get(tab.id);
+      if (runtime) {
+        const applied = this.uaManager.apply(runtime.controller, this.selectedUaMode);
+        let effectiveUa = '';
+        try {
+          effectiveUa = runtime.controller.getCustomUserAgent();
+        } catch (_) {
+        }
+        hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+          'UA_APPLY tab=%{public}s mode=%{public}s applied=%{public}s effective=%{public}s',
+          String(tab.id), this.selectedUaMode, String(applied),
+          effectiveUa.length > 0 ? `${effectiveUa.slice(0, 96)}(${effectiveUa.length})` : 'empty');
+        if (applied) {
+          appliedCount += 1;
+        }
+      }
+    });
+    return appliedCount;
+  }
+
+  private reapplyPageRuntimeVisualState(): void {
+    if (!this.showHome) {
+      this.applyPageZoom();
+      if (this.showFindPanel && this.findText.trim().length > 0) {
+        this.applyPageFindHighlights();
+      }
+    }
+  }
+
+  private applyPageZoom(): void {
+    const controller = this.getActiveController();
+    if (!controller || this.showHome) {
+      return;
+    }
+    try {
+      const pageFactor = this.resolveCurrentPageFactor();
+      const targetPercent = this.resolveTargetZoomPercent();
+      const zoomFactor = targetPercent / pageFactor;
+      if (!Number.isFinite(zoomFactor) || zoomFactor <= 0 || Math.abs(zoomFactor - 1) < 0.001) {
+        return;
+      }
+      controller.zoom(zoomFactor);
+      this.currentPageScalePercent = this.clampPageZoomPercent(this.pageZoomPercent);
+    } catch (_) {
+    }
+  }
+
+  private adjustPageZoom(step: number): void {
+    const nextZoom = this.clampPageZoomPercent(this.pageZoomPercent + step);
+    if (nextZoom === this.pageZoomPercent) {
+      return;
+    }
+    this.pageZoomPercent = nextZoom;
+    this.applyPageZoom();
+  }
+
+  private resetPageZoom(): void {
+    const defaultZoomPercent = this.clampPageZoomPercent(
+      SettingsManager.getInstance().getSettings().defaultZoomPercent,
+    );
+    if (this.pageZoomPercent === defaultZoomPercent) {
+      return;
+    }
+    this.pageZoomPercent = defaultZoomPercent;
+    this.applyPageZoom();
+  }
+
+  private clampPageZoomPercent(scale: number): number {
+    const normalizedScale = this.normalizePageScalePercent(scale);
+    return Math.max(25, Math.min(200, Math.round(normalizedScale)));
+  }
+
+  private normalizePageScalePercent(scale: number): number {
+    if (scale <= 0) {
+      return 100;
+    }
+    if (scale > 0 && scale <= 10) {
+      return scale * 100;
+    }
+    return scale;
+  }
+
+  private resolveCurrentPageFactor(): number {
+    const scale = this.normalizePageScalePercent(this.currentPageScalePercent);
+    return scale > 0 ? scale : 100;
+  }
+
+  private resolveTargetZoomPercent(): number {
+    return this.clampPageZoomPercent(this.pageZoomPercent);
+  }
+
+  private openFindPanel(): void {
+    this.closeMainMenu();
+    if (this.showAddressSuggestions || this.isAddressEditing) {
+      this.cancelAddressEditing();
+    }
+    if (!this.findText.trim()) {
+      const activeTabId = this.viewModel.getActiveTabId();
+      const previousText = activeTabId ? this.lastFindTextByTabId.get(String(activeTabId)) : undefined;
+      if (previousText) {
+        this.findText = previousText;
+      }
+    }
+    this.showFindPanel = true;
+    if (this.findText.trim().length > 0) {
+      this.applyPageFindHighlights();
+    }
+  }
+
+  private closeFindPanel(): void {
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (activeTabId && this.findText.trim()) {
+      this.lastFindTextByTabId.set(String(activeTabId), this.findText.trim());
+    }
+    this.pendingFindNavigationDirection = 0;
+    this.showFindPanel = false;
+    this.findText = '';
+    this.findMatchCount = 0;
+    this.findActiveIndex = 0;
+    this.findIsCounting = false;
+    this.clearPageFindHighlights();
+  }
+
+  private updateFindText(value: string): void {
+    this.findText = value;
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (activeTabId) {
+      if (value.trim()) {
+        this.lastFindTextByTabId.set(String(activeTabId), value.trim());
+      } else {
+        this.lastFindTextByTabId.delete(String(activeTabId));
+      }
+    }
+    this.applyPageFindHighlights();
+  }
+
+  private applyPageFindHighlights(): void {
+    const controller = this.getActiveController();
+    if (!controller || this.showHome) {
+      this.findMatchCount = 0;
+      this.findActiveIndex = 0;
+      this.findIsCounting = false;
+      return;
+    }
+
+    const keyword = this.findText.trim();
+    if (!keyword) {
+      this.findMatchCount = 0;
+      this.findActiveIndex = 0;
+      this.findIsCounting = false;
+      this.clearPageFindHighlights();
+      return;
+    }
+
+    this.findMatchCount = 0;
+    this.findActiveIndex = 0;
+    this.findIsCounting = true;
+
+    try {
+      controller.searchAllAsync(keyword);
+    } catch (_) {
+      this.findIsCounting = false;
+    }
+
+    /* Legacy DOM-injection find implementation kept disabled after switching to ArkWeb searchAllAsync.
+    const keywordJson = JSON.stringify(keyword);
+    const script = `(() => {
+      try {
+        const markClass = '__oh_browser_find_mark__';
+        const activeClass = '__oh_browser_find_mark_active__';
+        const stateKey = '__OH_BROWSER_FIND_STATE__';
+        const styleId = '__oh_browser_find_style__';
+        let styleNode = document.getElementById(styleId);
+        if (!styleNode) {
+          styleNode = document.createElement('style');
+          styleNode.id = styleId;
+          styleNode.textContent =
+            '.' + markClass + '{background:#fde68a;color:#111827;padding:0;border-radius:2px;}' +
+            '.' + activeClass + '{background:#f59e0b;color:#111827;}';
+          document.head && document.head.appendChild(styleNode);
+        }
+
+        const unwrap = (root) => {
+          const marks = Array.from(root.querySelectorAll('span.' + markClass));
+          marks.forEach((mark) => {
+            const parent = mark.parentNode;
+            if (!parent) {
+              return;
+            }
+            const textNode = document.createTextNode(mark.textContent || '');
+            parent.replaceChild(textNode, mark);
+            parent.normalize();
+          });
+        };
+
+        unwrap(document.body);
+
+        const keyword = ${keywordJson};
+        if (!keyword) {
+          window[stateKey] = { keyword: '', count: 0, activeIndex: 0 };
+          return;
+        }
+
+        const lowerKeyword = keyword.toLowerCase();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode(node) {
+            if (!node || !node.nodeValue || !node.nodeValue.trim()) {
+              return NodeFilter.FILTER_REJECT;
+            }
+            const parent = node.parentElement;
+            if (!parent) {
+              return NodeFilter.FILTER_REJECT;
+            }
+            const tagName = parent.tagName;
+            if (tagName === 'SCRIPT' || tagName === 'STYLE' || tagName === 'NOSCRIPT') {
+              return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+
+        const textNodes = [];
+        let current = walker.nextNode();
+        while (current) {
+          textNodes.push(current);
+          current = walker.nextNode();
+        }
+
+        let firstMark = null;
+        let totalCount = 0;
+        textNodes.forEach((node) => {
+          const text = node.nodeValue || '';
+          const lowerText = text.toLowerCase();
+          let start = lowerText.indexOf(lowerKeyword);
+          if (start === -1) {
+            return;
+          }
+
+          const fragment = document.createDocumentFragment();
+          let lastIndex = 0;
+          while (start !== -1) {
+            if (start > lastIndex) {
+              fragment.appendChild(document.createTextNode(text.slice(lastIndex, start)));
+            }
+            const mark = document.createElement('span');
+            mark.className = markClass;
+            mark.textContent = text.slice(start, start + keyword.length);
+            totalCount += 1;
+            if (!firstMark) {
+              mark.classList.add(activeClass);
+              firstMark = mark;
+            }
+            fragment.appendChild(mark);
+            lastIndex = start + keyword.length;
+            start = lowerText.indexOf(lowerKeyword, lastIndex);
+          }
+          if (lastIndex < text.length) {
+            fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+          }
+          const parent = node.parentNode;
+          if (parent) {
+            parent.replaceChild(fragment, node);
+          }
+        });
+
+        if (firstMark && typeof firstMark.scrollIntoView === 'function') {
+          firstMark.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+        }
+
+        window[stateKey] = {
+          keyword: keyword,
+          count: totalCount,
+          activeIndex: totalCount > 0 ? 1 : 0,
+        };
+      } catch (_) {}
+    })();`;
+
+    try {
+      controller.runJavaScript(script);
+    } catch (_) {
+    }
+
+    this.findMatchCount = this.countFindMatches(keyword);
+    this.findActiveIndex = this.findMatchCount > 0 ? 1 : 0;
+    */
+  }
+
+  private countFindMatches(keyword: string): number {
+    const lowerKeyword = keyword.trim().toLowerCase();
+    if (!lowerKeyword) {
+      return 0;
+    }
+
+    const activeTab = this.viewState.tabs.find((tab) => String(tab.id) === this.viewState.activeTabId);
+    const samples: string[] = [];
+    if (activeTab?.title) {
+      samples.push(activeTab.title.toLowerCase());
+    }
+    if (this.viewState.currentUrl) {
+      samples.push(this.viewState.currentUrl.toLowerCase());
+    }
+    if (this.addressText) {
+      samples.push(this.addressText.toLowerCase());
+    }
+
+    let count = 0;
+    samples.forEach((sample) => {
+      let startIndex = sample.indexOf(lowerKeyword);
+      while (startIndex !== -1) {
+        count += 1;
+        startIndex = sample.indexOf(lowerKeyword, startIndex + lowerKeyword.length);
+      }
+    });
+    return count;
+  }
+
+  private focusPageFindResult(nextIndex: number, forward: boolean): void {
+    const controller = this.getActiveController();
+    if (!controller || this.showHome || this.findMatchCount <= 0) {
+      return;
+    }
+
+    // Direction must follow the requested next/previous action, not be inferred from
+    // index comparison: at the boundary the wrapped target index (e.g. count when
+    // going prev from 1) is larger than the current one, which used to flip the
+    // searchNext direction and caused 1<->2 / last<->second-to-last oscillation.
+    try {
+      controller.searchNext(forward);
+    } catch (_) {
+    }
+
+    this.findActiveIndex = Math.max(1, Math.min(this.findMatchCount, nextIndex));
+  }
+
+  private focusNextFindResult(): void {
+    if (this.findMatchCount <= 0) {
+      return;
+    }
+    const nextIndex = this.findActiveIndex >= this.findMatchCount ? 1 : this.findActiveIndex + 1;
+    this.focusPageFindResult(nextIndex, true);
+  }
+
+  private focusPrevFindResult(): void {
+    if (this.findMatchCount <= 0) {
+      return;
+    }
+    const nextIndex = this.findActiveIndex <= 1 ? this.findMatchCount : this.findActiveIndex - 1;
+    this.focusPageFindResult(nextIndex, false);
+  }
+
+  private openFindDirection(forward: boolean): void {
+    if (!this.showFindPanel) {
+      const activeTabId = this.viewModel.getActiveTabId();
+      const previousText = activeTabId ? this.lastFindTextByTabId.get(String(activeTabId)) : undefined;
+      if (previousText) {
+        this.findText = previousText;
+        this.pendingFindNavigationDirection = forward ? 1 : -1;
+      }
+      this.openFindPanel();
+      return;
+    }
+    if (!this.findText.trim()) {
+      return;
+    }
+    if (forward) {
+      this.focusNextFindResult();
+    } else {
+      this.focusPrevFindResult();
+    }
+  }
+
+  private getFilteredTabSearchTabs(): Tab[] {
+    const query = this.tabSearchQuery.trim().toLowerCase();
+    if (!query) {
+      return this.viewState.tabs;
+    }
+    return this.viewState.tabs.filter((tab: Tab): boolean => {
+      return tab.title.toLowerCase().includes(query) || tab.url.toLowerCase().includes(query);
+    });
+  }
+
+  private openTabSearch(): void {
+    this.closeTransientOverlays();
+    this.tabSearchQuery = '';
+    const activeIndex = this.viewState.tabs.findIndex((tab: Tab): boolean => {
+      return String(tab.id) === this.viewState.activeTabId;
+    });
+    this.tabSearchActiveIndex = Math.max(0, activeIndex);
+    this.showTabSearch = true;
+    Promise.resolve().then(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(TAB_SEARCH_INPUT_ID);
+      } catch (_) {
+      }
+    });
+  }
+
+  private closeTabSearch(): void {
+    this.showTabSearch = false;
+    this.tabSearchQuery = '';
+    this.tabSearchActiveIndex = 0;
+  }
+
+  private updateTabSearchQuery(value: string): void {
+    this.tabSearchQuery = value;
+    this.tabSearchActiveIndex = 0;
+  }
+
+  private moveTabSearchHighlight(step: number): void {
+    const tabs = this.getFilteredTabSearchTabs();
+    if (tabs.length === 0) {
+      this.tabSearchActiveIndex = 0;
+      return;
+    }
+    this.tabSearchActiveIndex = (this.tabSearchActiveIndex + step + tabs.length) % tabs.length;
+  }
+
+  private selectTabSearchResult(tab: Tab): void {
+    this.closeTabSearch();
+    this.handleTabSelect(tab.id);
+  }
+
+  private selectActiveTabSearchResult(): void {
+    const tabs = this.getFilteredTabSearchTabs();
+    if (tabs.length === 0) {
+      return;
+    }
+    const index = Math.max(0, Math.min(this.tabSearchActiveIndex, tabs.length - 1));
+    this.selectTabSearchResult(tabs[index]);
+  }
+
+  private handleTabSearchKeyEvent(event: KeyEvent): boolean {
+    if (!this.showTabSearch || event.type !== KeyType.Down) {
+      return false;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+      this.closeTabSearch();
+      return true;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_DOWN) {
+      this.moveTabSearchHighlight(1);
+      return true;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_DPAD_UP) {
+      this.moveTabSearchHighlight(-1);
+      return true;
+    }
+    if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER) {
+      this.selectActiveTabSearchResult();
+      return true;
+    }
+    return false;
+  }
+
+  private getTabSearchWidth(): number {
+    return Math.min(520, Math.max(280, this.viewportWidth - 32));
+  }
 
   @Builder
   private TabSearchPanel() {
-    Column() {}
+    Column() {
+      TextInput({ text: this.tabSearchQuery, placeholder: '搜索标签页' })
+        .id(TAB_SEARCH_INPUT_ID)
+        .width('100%')
+        .height(42)
+        .fontSize(14)
+        .backgroundColor('#f5f7fa')
+        .borderRadius(6)
+        .padding({ left: 12, right: 12 })
+        .onChange((value: string) => this.updateTabSearchQuery(value))
+        .onSubmit(() => this.selectActiveTabSearchResult());
+
+      Scroll() {
+        Column() {
+          ForEach(this.getFilteredTabSearchTabs(), (tab: Tab, index: number) => {
+            Row({ space: 10 }) {
+              Text(tab.isLoading ? '◌' : '●')
+                .width(18)
+                .fontSize(tab.isLoading ? 16 : 10)
+                .fontColor(tab.isLoading ? '#1a73e8' : '#8a94a3')
+                .textAlign(TextAlign.Center);
+              Column({ space: 2 }) {
+                Text(tab.title || '新标签页')
+                  .width('100%')
+                  .fontSize(13)
+                  .fontColor('#202124')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(tab.url === 'about:blank' ? '新标签页' : tab.url)
+                  .width('100%')
+                  .fontSize(11)
+                  .fontColor('#6b7280')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+            }
+            .width('100%')
+            .height(54)
+            .padding({ left: 12, right: 12 })
+            .backgroundColor(index === this.tabSearchActiveIndex ? '#e8f0fe' : '#ffffff')
+            .onHover((hovered: boolean) => {
+              if (hovered) {
+                this.tabSearchActiveIndex = index;
+              }
+            })
+            .onClick(() => this.selectTabSearchResult(tab));
+          }, (tab: Tab) => String(tab.id));
+
+          if (this.getFilteredTabSearchTabs().length === 0) {
+            Text('没有匹配的标签页')
+              .width('100%')
+              .height(72)
+              .fontSize(13)
+              .fontColor('#6b7280')
+              .textAlign(TextAlign.Center);
+          }
+        }
+        .width('100%');
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: Math.max(108, Math.min(360, this.viewportHeight - 140)) });
+    }
+    .width(this.getTabSearchWidth())
+    .padding(10)
+    .backgroundColor('#ffffff')
+    .borderRadius(8)
+    .border({ width: 1, color: '#d9dee8' });
   }
 
-  private handleFindSearchResult(tabId: TabId, runtime: WebRuntime, event: OnSearchResultReceiveEvent): void { throw new Error('Pending patch implementation'); }
+  private handleFindSearchResult(tabId: TabId, runtime: WebRuntime, event: OnSearchResultReceiveEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime) || !this.isActiveTabId(tabId) ||
+      !this.showFindPanel || !this.findText.trim()) {
+      return;
+    }
 
-  private getFindCountText(): string { throw new Error('Pending patch implementation'); }
+    this.findMatchCount = Math.max(0, event.numberOfMatches);
+    this.findActiveIndex = this.findMatchCount > 0 ? Math.max(1, event.activeMatchOrdinal + 1) : 0;
+    this.findIsCounting = !event.isDoneCounting;
+    if (event.isDoneCounting && this.pendingFindNavigationDirection !== 0) {
+      const direction = this.pendingFindNavigationDirection;
+      this.pendingFindNavigationDirection = 0;
+      if (this.findMatchCount > 0) {
+        if (direction > 0) {
+          this.focusNextFindResult();
+        } else {
+          this.focusPrevFindResult();
+        }
+      }
+    }
+  }
 
-  private updateFindCaseSensitive(value: boolean): void { throw new Error('Pending patch implementation'); }
+  private getFindCountText(): string {
+    if (!this.findText.trim()) {
+      return '0/0';
+    }
+    if (this.findIsCounting) {
+      return '查找中';
+    }
+    if (this.findMatchCount <= 0) {
+      return '未找到';
+    }
+    return `${this.findActiveIndex}/${this.findMatchCount}`;
+  }
+
+  private updateFindCaseSensitive(value: boolean): void {
+    this.findCaseSensitive = value;
+    this.applyPageFindHighlights();
+  }
 
   private clearPageFindHighlights(): void { throw new Error('Pending patch implementation'); }
 
