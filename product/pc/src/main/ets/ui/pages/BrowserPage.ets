@@ -6074,24 +6074,464 @@ export struct BrowserPage {
     }
   }
 
-  private handleTabPageBegin(tabId: TabId, runtime: WebRuntime, event: OnPageBeginEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabPageBegin(tabId: TabId, runtime: WebRuntime, event: OnPageBeginEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    // A new document invalidates the previous document's MediaStream. Stop
+    // the native capturer before the old Web runtime can be reused.
+    runtime.micCapture.stop();
+    const runtimeState = this.syncTabRuntimeRevision(tabId, runtime);
+    if (this.showContextMenu && this.pendingContextMenu?.tabId === String(tabId)) {
+      this.closeContextMenu();
+    }
+    const tab = this.findTab(tabId);
+    if (tab?.loadState === 'home' && this.isAboutBlankUrl(event.url)) {
+      return;
+    }
+    this.traceNavigationState('NAV_PAGE_BEGIN', tabId, null,
+      `eventHost=${this.describeNavigationUrl(event.url)} ` +
+      `tabHost=${this.describeNavigationUrl(this.findTab(tabId)?.url ?? '')} ` +
+      `requestedHost=${this.describeNavigationUrl(runtimeState.requestedUrl)} ` +
+      `committedHost=${this.describeNavigationUrl(runtimeState.committedUrl)} ` +
+      `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${runtimeState.navigationRevision} ` +
+      `loadState=${this.findTab(tabId)?.loadState ?? 'none'} ` +
+      `isLoading=${String(this.findTab(tabId)?.isLoading ?? false)}`);
+    if (!acceptWebPageBegin(runtimeState.navigationLifecycle, event.url)) {
+      this.traceNavigationState('NAV_PAGE_BEGIN_IGNORED', tabId, null,
+        `eventHost=${this.describeNavigationUrl(event.url)} ` +
+        `lifecycle=${this.describeNavigationLifecycle(runtimeState.navigationLifecycle)}`);
+      return;
+    }
+    this.clearTabBrowserWebError(tabId);
+    const navigationRevision = this.adoptTabNavigationRevision(tabId, event.url);
+    const hasCurrentNavigationFavicon = this.hasRuntimeTabFaviconForUrl(tabId, event.url) ||
+      this.hasPendingFaviconForUrl(tabId, event.url);
+    this.traceFavicon('PAGE_BEGIN', tabId, event.url,
+      `hasCurrent=${hasCurrentNavigationFavicon} generation=${this.getFaviconGeneration(tabId)} ` +
+      `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${navigationRevision} ` +
+      `requested=${runtimeState.requestedUrl} committed=${runtimeState.committedUrl} ` +
+      `tabHost=${this.describeNavigationUrl(tab?.url ?? '')} hasFavicon=${String((tab?.faviconUrl ?? '').length > 0)}`);
+    this.markTabLoadCommitted(tabId, event.url);
+    if (!hasCurrentNavigationFavicon) {
+      const key = String(tabId);
+      const expectedUrl = this.faviconGenerationExpectedUrlByTabId.get(key) ?? '';
+      const awaitingPageBegin = this.faviconGenerationAwaitingPageBeginByTabId.get(key) === true;
+      const matchesExistingGeneration = awaitingPageBegin &&
+        (expectedUrl.length === 0 || isSameHttpDocumentUrl(expectedUrl, event.url));
+      if (!matchesExistingGeneration) {
+        this.beginFaviconGeneration(tabId, event.url);
+        this.clearRuntimeTabFavicon(tabId);
+      }
+      this.faviconGenerationAwaitingPageBeginByTabId.set(key, false);
+    }
+    this.faviconGenerationExpectedUrlByTabId.set(String(tabId), event.url.trim());
+    this.faviconGenerationAwaitingPageBeginByTabId.set(String(tabId), false);
+    // The URL event is the authoritative navigation transition. Avoid a
+    // controller refresh while loading because ArkWeb may still expose the
+    // previous history entry at this point.
+    this.applyViewState(this.viewModel.updateTabFromPageBegin(tabId, event.url), false, false);
+    this.reapplyTabMuteToRuntime(tabId, runtime);
+    this.invalidateTabDomMediaState(tabId);
+    this.navigationStateSettlingUntilByTabId.set(
+      String(tabId),
+      Date.now() + NAVIGATION_STATE_SETTLE_MS,
+    );
+  }
 
-  private handleTabPageEnd(tabId: TabId, runtime: WebRuntime, event: OnPageEndEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabPageEnd(tabId: TabId, runtime: WebRuntime, event: OnPageEndEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const runtimeState = this.syncTabRuntimeRevision(tabId, runtime);
+    const navigationRevision = runtimeState.navigationRevision;
+    const controllerUrl = this.readControllerUrl(runtime.controller);
+    const tabUrl = this.findTab(tabId)?.url ?? '';
+    const expectedUrls: string[] = [runtimeState.requestedUrl, runtimeState.committedUrl,
+      tabUrl].filter((url: string) => this.isHttpUrl(url));
+    this.traceNavigationState('NAV_PAGE_END', tabId, null,
+      `eventHost=${this.describeNavigationUrl(event.url)} ` +
+      `controllerHost=${this.describeNavigationUrl(controllerUrl)} ` +
+      `tabHost=${this.describeNavigationUrl(tabUrl)} ` +
+      `requestedHost=${this.describeNavigationUrl(runtimeState.requestedUrl)} ` +
+      `committedHost=${this.describeNavigationUrl(runtimeState.committedUrl)} ` +
+      `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${navigationRevision} ` +
+      `loadState=${this.findTab(tabId)?.loadState ?? 'none'} ` +
+      `isLoading=${String(this.findTab(tabId)?.isLoading ?? false)}`);
+    const pageEndMatchesExpected = this.isHttpUrl(event.url) &&
+      (expectedUrls.length === 0 || expectedUrls.some((url: string) =>
+        isSameHttpDocumentUrl(url, event.url))) &&
+      (!this.isHttpUrl(tabUrl) || isSameHttpDocumentUrl(tabUrl, event.url)) &&
+      (controllerUrl.length === 0 || !this.isHttpUrl(controllerUrl) ||
+        isSameHttpDocumentUrl(controllerUrl, event.url));
+    if (!pageEndMatchesExpected) {
+      this.traceFavicon('PAGE_END_IGNORED', tabId, event.url,
+        `reason=url_mismatch requested=${runtimeState.requestedUrl} ` +
+        `committedHost=${this.describeNavigationUrl(runtimeState.committedUrl)} ` +
+        `tabHost=${this.describeNavigationUrl(tabUrl)} ` +
+        `controllerHost=${this.describeNavigationUrl(controllerUrl)}`);
+      this.syncTabNavigationStateFromController(tabId);
+      return;
+    }
+    if (runtimeState.lastError.length > 0 ||
+      !canCompleteWebNavigation(runtimeState.navigationLifecycle)) {
+      this.traceNavigationState('NAV_PAGE_END_IGNORED', tabId, null,
+        `reason=${runtimeState.lastError.length > 0 ? 'runtime_error' : 'invalid_lifecycle'} ` +
+        `lifecycle=${this.describeNavigationLifecycle(runtimeState.navigationLifecycle)} ` +
+        `lastError=${runtimeState.lastError}`);
+      this.syncTabNavigationStateFromController(tabId);
+      return;
+    }
+    this.clearTabBrowserWebError(tabId);
+    this.markTabLoadCompleted(tabId, event.url);
+    let pageTitle: string | undefined = undefined;
+    const controller = runtime.controller;
+    try {
+      pageTitle = controller.getTitle();
+    } catch (_) {
+    }
+    const normalizedPageTitle = pageTitle?.trim() ?? '';
+    this.traceNavigationState('NAV_TITLE_PAGE_END', tabId, null,
+      `eventHost=${this.describeNavigationUrl(event.url)} ` +
+      `title=${normalizedPageTitle.length > 0 ? normalizedPageTitle : 'empty'}`);
+    this.applyViewState(this.viewModel.updateTabFromPageEnd(
+      tabId,
+      event.url,
+      normalizedPageTitle.length > 0 ? normalizedPageTitle : undefined,
+    ), false);
+    this.navigationStateSettlingUntilByTabId.set(
+      String(tabId),
+      Date.now() + NAVIGATION_STATE_SETTLE_MS,
+    );
+    this.traceFavicon('PAGE_END', tabId, event.url);
+    // getFavicon() can still expose the previous document at PageEnd. Use it
+    // only from the delayed fallback below, after the new document settles.
+    this.scheduleTabFaviconCapture(tabId, runtime, navigationRevision);
+    this.scheduleTabTitleCapture(tabId, runtime, event.url, navigationRevision);
+    this.syncTabMediaState(tabId, runtime);
+    this.scheduleTabMediaProbe(tabId, runtime);
+    this.recordTabPageHistory(tabId, event.url, pageTitle);
+    // applyViewState() already schedules a delayed native history refresh.
+    // Reading here as well is prone to observing the pre-navigation list and
+    // briefly reverting the state just committed by PageBegin/PageEnd.
 
-  private handleTabHistoryUpdate(tabId: TabId, runtime: WebRuntime, details: LoadCommittedDetails): void { throw new Error('Pending patch implementation'); }
+    if (this.isActiveTabId(tabId)) {
+      this.reapplyPageRuntimeVisualState();
+    }
+  }
 
-  private handleTabTitleReceive(tabId: TabId, runtime: WebRuntime, event: OnTitleReceiveEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabHistoryUpdate(tabId: TabId, runtime: WebRuntime, details: LoadCommittedDetails): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    // Same-document navigations (fragment jumps, pushState/replaceState,
+    // same-page history moves) never trigger onPageBegin/onPageEnd, so the
+    // app-side NavigationController would otherwise never learn about them.
+    // Document navigations are owned by the PageBegin/PageEnd handlers, with
+    // one exception below.
+    if (details.isMainFrame && !details.isSameDocument) {
+      // A server-side redirect (e.g. baidu.com 301 -> www.baidu.com) may
+      // trigger onPageBegin only once with the original request URL, while
+      // onNavigationEntryCommitted/onPageEnd carry the final redirected URL.
+      // Without adopting the committed URL here, the PageEnd pairing check
+      // rejects the final URL as url_mismatch, markTabLoadCompleted never
+      // runs and the tab stays loading until a manual refresh. Adopting the
+      // URL produces exactly the state the normal timing (a second
+      // onPageBegin with the final URL) would have produced.
+      const redirectCommitUrl = details.url?.trim() ?? '';
+      if (redirectCommitUrl && this.isHttpUrl(redirectCommitUrl)) {
+        const redirectTab = this.findTab(tabId);
+        const redirectRuntimeState = this.getTabWebRuntimeState(tabId);
+        if (redirectTab && redirectTab.isLoading &&
+          !isSameHttpDocumentUrl(redirectRuntimeState.committedUrl, redirectCommitUrl)) {
+          this.traceNavigationState('NAV_REDIRECT_COMMIT', tabId, null,
+            `eventHost=${this.describeNavigationUrl(redirectCommitUrl)} ` +
+            `committedHost=${this.describeNavigationUrl(redirectRuntimeState.committedUrl)} ` +
+            `tabHost=${this.describeNavigationUrl(redirectTab.url)}`);
+          this.markTabLoadCommitted(tabId, redirectCommitUrl);
+          this.applyViewState(this.viewModel.updateTabFromPageBegin(tabId, redirectCommitUrl), false, false);
+        }
+      }
+      return;
+    }
+    if (!details.isMainFrame || !details.isSameDocument) {
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab || tab.loadState === 'home') {
+      return;
+    }
+    const controllerUrl = this.readControllerUrl(runtime.controller);
+    const url = details.url?.trim() || controllerUrl;
+    this.traceNavigationState('NAV_HISTORY_UPDATE', tabId, null,
+      `eventHost=${this.describeNavigationUrl(url)} controllerHost=${this.describeNavigationUrl(controllerUrl)} ` +
+      `tabHost=${this.describeNavigationUrl(tab.url)} loading=${String(tab.isLoading)} ` +
+      `didReplaceEntry=${String(details.didReplaceEntry)}`);
+    if (!url || !this.isHttpUrl(url)) {
+      return;
+    }
+    const key = String(tabId);
+    const pendingDirection = this.pendingNativeNavigationByTabId.get(key);
+    if (pendingDirection) {
+      // A toolbar back/forward over same-document history entries never
+      // triggers onPageBegin/onPageEnd; this commit event is the completion
+      // signal that would otherwise only be recovered by the command timeout.
+      // Settle only after the observed URL has actually left the command's
+      // initial URL, otherwise the move has not happened yet.
+      const initialUrl = this.nativeNavigationInitialUrlByTabId.get(key) ?? '';
+      if (initialUrl.length > 0 && isSameHttpNavigationUrl(initialUrl, url)) {
+        this.traceNavigationState('NAV_HISTORY_UPDATE_IGNORED', tabId, null,
+          'reason=native_navigation_not_moved_yet');
+        return;
+      }
+      const token = this.nativeNavigationCommandTokenByTabId.get(key) ?? 0;
+      this.clearNativeNavigationCommand(tabId, pendingDirection, token, false);
+      this.reconcileNativeNavigationWithoutCallbacks(tabId, runtime, url, pendingDirection);
+      return;
+    }
+    if (tab.isLoading) {
+      // A document navigation is in flight; onPageBegin/onPageEnd own the
+      // model update. A same-document commit during load belongs to the
+      // loading document (e.g. its initial history seeding).
+      return;
+    }
+    if (isSameHttpNavigationUrl(tab.url, url)) {
+      // The URL did not change: refresh the native flags only.
+      if (this.isActiveTabId(tabId)) {
+        this.scheduleActiveNavigationStateRefresh();
+      }
+      return;
+    }
+    // Same-document navigation committed (e.g. Baidu SERP pagination, SPA
+    // routers): reconcile the app-side history and tab state now. A commit
+    // that replaced the existing entry (replaceState) must overwrite the
+    // current history entry instead of appending a new one.
+    this.markTabLoadCommitted(tabId, url);
+    this.markTabLoadCompleted(tabId, url);
+    let title = '';
+    try {
+      title = runtime.controller.getTitle()?.trim() ?? '';
+    } catch (_) {
+    }
+    this.applyViewState(details.didReplaceEntry
+      ? this.viewModel.updateTabFromHistoryReplace(
+        tabId,
+        url,
+        title.length > 0 ? title : undefined,
+      )
+      : this.viewModel.updateTabFromPageEnd(
+        tabId,
+        url,
+        title.length > 0 ? title : undefined,
+      ), false, false);
+    this.navigationStateSettlingUntilByTabId.set(String(tabId), Date.now() + NAVIGATION_STATE_SETTLE_MS);
+    if (this.isActiveTabId(tabId)) {
+      this.scheduleActiveNavigationStateRefresh();
+    }
+  }
 
-  private scheduleTabTitleCapture(tabId: TabId, runtime: WebRuntime, url: string, navigationRevision: number): void { throw new Error('Pending patch implementation'); }
+  private handleTabTitleReceive(tabId: TabId, runtime: WebRuntime, event: OnTitleReceiveEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const runtimeState = this.syncTabRuntimeRevision(tabId, runtime);
+    const controllerUrl = this.readControllerUrl(runtime.controller);
+    const tab = this.findTab(tabId);
+    const tabUrl = tab?.url ?? '';
+    if (controllerUrl.length > 0 && tabUrl.length > 0 && this.isHttpUrl(tabUrl) &&
+      !isSameHttpDocumentUrl(controllerUrl, tabUrl)) {
+      this.traceNavigationState('NAV_TITLE_RECEIVED_IGNORED', tabId, null,
+        `reason=controller_url_mismatch ` +
+        `controllerHost=${this.describeNavigationUrl(controllerUrl)} ` +
+        `tabHost=${this.describeNavigationUrl(tabUrl)} ` +
+        `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${runtimeState.navigationRevision}`);
+      return;
+    }
+    const title = event.title?.trim() ?? '';
+    this.traceNavigationState('NAV_TITLE_RECEIVED', tabId, null,
+      `eventTitle=${title.length > 0 ? title : 'empty'} tabHost=${this.describeNavigationUrl(tabUrl)} ` +
+      `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${runtimeState.navigationRevision}`);
+    if (title.length === 0) {
+      return;
+    }
+    // Title callbacks do not carry a URL and may arrive from the previous
+    // document while a new navigation is loading. Delay committing the
+    // ambiguous event until PageEnd's version-bound capture reads the title
+    // from the current controller.
+    if (tab?.isLoading === true) {
+      this.traceNavigationState('NAV_TITLE_RECEIVED_DEFERRED', tabId, null,
+        `reason=tab_loading title=${title} navigationRevision=${runtimeState.navigationRevision}`);
+      return;
+    }
+    const key = String(tabId);
+    const sequence = (this.titleReceiveSequenceByTabId.get(key) ?? 0) + 1;
+    this.titleReceiveSequenceByTabId.set(key, sequence);
+    const lifecycleGeneration = this.pageLifecycleGeneration;
+    const runtimeRevision = runtime.revision;
+    const navigationRevision = runtimeState.navigationRevision;
+    setTimeout(() => {
+      if (!this.isPageLifecycleCurrent(lifecycleGeneration) ||
+        this.titleReceiveSequenceByTabId.get(key) !== sequence ||
+        !this.isCurrentTabNavigation(tabId, runtime, navigationRevision)) {
+        return;
+      }
+      const currentTab = this.findTab(tabId);
+      if (!currentTab || currentTab.isLoading || currentTab.loadState === 'home') {
+        return;
+      }
+      const currentControllerUrl = this.readControllerUrl(runtime.controller);
+      if (this.isHttpUrl(currentTab.url) && this.isHttpUrl(currentControllerUrl) &&
+        !isSameHttpDocumentUrl(currentTab.url, currentControllerUrl)) {
+        this.traceNavigationState('NAV_TITLE_RECEIVED_IGNORED', tabId, null,
+          `reason=delayed_controller_url_mismatch controllerHost=${this.describeNavigationUrl(currentControllerUrl)} ` +
+          `tabHost=${this.describeNavigationUrl(currentTab.url)} ` +
+          `runtimeRevision=${runtimeRevision} navigationRevision=${navigationRevision}`);
+        return;
+      }
+      let currentControllerTitle = '';
+      try {
+        currentControllerTitle = runtime.controller.getTitle()?.trim() ?? '';
+      } catch (_) {
+        return;
+      }
+      if (currentControllerTitle.length === 0 || currentControllerTitle !== title) {
+        this.traceNavigationState('NAV_TITLE_RECEIVED_IGNORED', tabId, null,
+          `reason=delayed_controller_title_mismatch eventTitle=${title} ` +
+          `controllerTitle=${currentControllerTitle || 'empty'} runtimeRevision=${runtimeRevision} ` +
+          `navigationRevision=${navigationRevision}`);
+        return;
+      }
+      this.applyViewState(this.viewModel.updateTabTitle(tabId, title), false, false);
+    }, 80);
+  }
+
+  private scheduleTabTitleCapture(tabId: TabId, runtime: WebRuntime, url: string, navigationRevision: number): void {
+    const delays: number[] = [80, 260, 700];
+    delays.forEach((delay: number) => {
+      setTimeout(() => this.captureTabTitle(tabId, runtime, url, delay, navigationRevision), delay);
+    });
+  }
 
   private captureTabTitle(tabId: TabId, runtime: WebRuntime, url: string, delay: number,
-    navigationRevision: number): void { throw new Error('Pending patch implementation'); }
+    navigationRevision: number): void {
+    if (!this.isCurrentTabNavigation(tabId, runtime, navigationRevision, url)) {
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab || !this.isHttpUrl(tab.url) || !isSameHttpDocumentUrl(tab.url, url)) {
+      return;
+    }
+    let title = '';
+    try {
+      title = runtime.controller.getTitle()?.trim() ?? '';
+    } catch (_) {
+      return;
+    }
+    this.traceNavigationState('NAV_TITLE_CAPTURE', tabId, null,
+      `delay=${delay} url=${url} title=${title.length > 0 ? title : 'empty'} ` +
+      `runtimeRevision=${runtime.revision} navigationRevision=${navigationRevision}`);
+    if (title.length > 0 && title !== tab.title) {
+      this.applyViewState(this.viewModel.updateTabTitle(tabId, title), false, false);
+    }
+  }
 
-  private handleTabFaviconReceived(tabId: TabId, runtime: WebRuntime, event: OnFaviconReceivedEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabFaviconReceived(tabId: TabId, runtime: WebRuntime, event: OnFaviconReceivedEvent): void {
+    const tab = this.findTab(tabId);
+    if (!tab || tab.loadState === 'home' || !this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const navigationUrl = this.resolveFaviconNavigationUrl(tabId, runtime, tab.url);
+    if (!navigationUrl) {
+      this.traceFavicon('CALLBACK_IGNORED', tabId, tab.url, 'reason=no_navigation_url');
+      return;
+    }
+    const runtimeState = this.syncTabRuntimeRevision(tabId, runtime);
+    const navigationRevision = runtimeState.navigationRevision;
+    const generationUrl = this.faviconGenerationExpectedUrlByTabId.get(String(tabId)) ?? '';
+    if (generationUrl.length > 0 && !isSameHttpDocumentUrl(generationUrl, navigationUrl)) {
+      this.traceFavicon('CALLBACK_IGNORED', tabId, navigationUrl,
+        `reason=generation_url_mismatch generationUrl=${generationUrl}`);
+      return;
+    }
+    const currentDocumentUrl = runtimeState.committedUrl || runtimeState.requestedUrl || tab.url;
+    if (currentDocumentUrl.length > 0 && !isSameHttpDocumentUrl(currentDocumentUrl, navigationUrl)) {
+      this.traceFavicon('CALLBACK_IGNORED', tabId, navigationUrl,
+        `reason=document_url_mismatch currentDocument=${currentDocumentUrl}`);
+      return;
+    }
+    this.traceFavicon('CALLBACK_RECEIVED', tabId, navigationUrl,
+      `${this.describePixelMap(event.favicon)} generation=${this.getFaviconGeneration(tabId)} ` +
+      `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${navigationRevision} ` +
+      `requested=${runtimeState.requestedUrl} committed=${runtimeState.committedUrl} ` +
+      `tabHost=${this.describeNavigationUrl(tab.url)} loading=${tab.isLoading}`);
+    this.persistTabFavicon(tabId, runtime, event.favicon, navigationUrl, true, navigationRevision);
+  }
 
-  private captureTabFavicon(tabId: TabId, runtime: WebRuntime, navigationRevision: number): void { throw new Error('Pending patch implementation'); }
+  private captureTabFavicon(tabId: TabId, runtime: WebRuntime, navigationRevision: number): void {
+    const tab = this.findTab(tabId);
+    if (!tab || tab.loadState === 'home' || tab.isLoading || !this.isHttpUrl(tab.url) ||
+      !this.isCurrentTabNavigation(tabId, runtime, navigationRevision, tab.url)) {
+      return;
+    }
 
-  private scheduleTabFaviconCapture(tabId: TabId, runtime: WebRuntime, navigationRevision: number): void { throw new Error('Pending patch implementation'); }
+    // A favicon callback is the authoritative source for this navigation.
+    // ArkWeb's getFavicon() can temporarily return an empty/stale PixelMap at
+    // PageEnd; replacing the callback result here makes the tab icon flash and
+    // then turn blank. Keep this fallback only for pages that emitted no icon.
+    if (this.hasRuntimeTabFaviconForUrl(tabId, tab.url) ||
+      this.faviconDataUriByTabId.has(String(tabId))) {
+      this.traceFavicon('CAPTURE_SKIPPED', tabId, tab.url, 'reason=already_present');
+      return;
+    }
+
+    let favicon: PixelMap;
+    try {
+      const controllerUrl = this.readControllerUrl(runtime.controller);
+      if (controllerUrl && !isSameHttpDocumentUrl(controllerUrl, tab.url)) {
+        return;
+      }
+      favicon = runtime.controller.getFavicon();
+    } catch (_) {
+      this.traceFavicon('CAPTURE_IGNORED', tabId, tab.url, 'reason=get_favicon_failed');
+      return;
+    }
+    if (!favicon) {
+      this.traceFavicon('CAPTURE_IGNORED', tabId, tab.url, 'reason=empty_favicon');
+      return;
+    }
+    this.traceFavicon('CAPTURED', tabId, tab.url, this.describePixelMap(favicon));
+    this.persistTabFavicon(tabId, runtime, favicon, tab.url, false, navigationRevision);
+  }
+
+  private scheduleTabFaviconCapture(tabId: TabId, runtime: WebRuntime, navigationRevision: number): void {
+    const generation = this.getFaviconGeneration(tabId);
+    const runtimeRevision = runtime.revision;
+    this.traceFavicon('CAPTURE_SCHEDULED', tabId, this.findTab(tabId)?.url ?? '',
+      `generation=${generation} runtimeRevision=${runtimeRevision} ` +
+      `navigationRevision=${navigationRevision} delays=250,1000`);
+    [250, 1000].forEach((delay: number) => {
+      setTimeout(() => {
+        const currentUrl = this.findTab(tabId)?.url ?? '';
+        this.traceFavicon('CAPTURE_TIMER', tabId, currentUrl,
+          `delay=${delay} expectedGeneration=${generation} actualGeneration=${this.getFaviconGeneration(tabId)} ` +
+          `expectedRuntimeRevision=${runtimeRevision} actualRuntimeRevision=${this.currentRuntimeRevision(tabId)} ` +
+          `expectedNavigationRevision=${navigationRevision} ` +
+          `actualNavigationRevision=${this.getTabNavigationRevision(tabId)} ` +
+          `runtimeCurrent=${this.isCurrentTabRuntime(tabId, runtime)} ` +
+          `data=${this.faviconDataUriByTabId.has(String(tabId))} ` +
+          `runtimeFavicon=${this.hasRuntimeTabFaviconForCurrentTab(tabId)} ` +
+          `pending=${this.hasPendingFaviconForUrl(tabId, currentUrl)}`);
+        if (this.getFaviconGeneration(tabId) !== generation ||
+          !this.isCurrentTabNavigation(tabId, runtime, navigationRevision, currentUrl) ||
+          this.faviconDataUriByTabId.has(String(tabId)) ||
+          this.hasRuntimeTabFaviconForCurrentTab(tabId) ||
+          this.hasPendingFaviconForUrl(tabId, this.findTab(tabId)?.url ?? '')) {
+          return;
+        }
+        this.captureTabFavicon(tabId, runtime, navigationRevision);
+      }, delay);
+    });
+  }
 
   private persistTabFavicon(
     tabId: TabId,
@@ -6100,9 +6540,154 @@ export struct BrowserPage {
     navigationUrl: string,
     authoritative: boolean = true,
     navigationRevision: number = 0,
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    const tab = this.findTab(tabId);
+    if (!tab || tab.loadState === 'home' || !this.isHttpUrl(navigationUrl) ||
+      !this.isCurrentTabRuntime(tabId, runtime)) {
+      this.traceFavicon('PERSIST_IGNORED', tabId, navigationUrl, 'reason=invalid_tab_or_runtime');
+      return;
+    }
+    // A single document can produce several favicon callbacks. The first
+    // usable icon is authoritative; ArkWeb may send an empty/stale bitmap as
+    // its last callback near PageEnd, which must not erase this tab's icon.
+    const key = String(tabId);
+    const runtimeState = this.syncTabRuntimeRevision(tabId, runtime);
+    const effectiveNavigationRevision = navigationRevision > 0 ? navigationRevision : runtimeState.navigationRevision;
+    if (runtimeState.runtimeRevision !== runtime.revision ||
+      runtimeState.navigationRevision !== effectiveNavigationRevision ||
+      (runtimeState.navigationUrl.length > 0 && !isSameHttpDocumentUrl(runtimeState.navigationUrl, navigationUrl))) {
+      this.traceFavicon('PERSIST_IGNORED', tabId, navigationUrl,
+        `reason=revision_mismatch runtimeRevision=${runtime.revision}/${runtimeState.runtimeRevision} ` +
+        `navigationRevision=${effectiveNavigationRevision}/${runtimeState.navigationRevision} ` +
+        `navigationUrl=${runtimeState.navigationUrl || 'none'}`);
+      return;
+    }
+    const generationUrl = this.faviconGenerationExpectedUrlByTabId.get(key) ?? '';
+    if (generationUrl.length > 0 && !isSameHttpDocumentUrl(generationUrl, navigationUrl)) {
+      this.traceFavicon('PERSIST_IGNORED', tabId, navigationUrl,
+        `reason=generation_url_mismatch generationUrl=${generationUrl}`);
+      return;
+    }
+    const currentDocumentUrl = runtimeState.committedUrl || runtimeState.requestedUrl || tab.url;
+    if (currentDocumentUrl.length > 0 && !isSameHttpDocumentUrl(currentDocumentUrl, navigationUrl)) {
+      this.traceFavicon('PERSIST_IGNORED', tabId, navigationUrl,
+        `reason=document_url_mismatch currentDocument=${currentDocumentUrl}`);
+      return;
+    }
+    this.traceFavicon('PERSIST_CHECK', tabId, navigationUrl,
+      `generation=${this.getFaviconGeneration(tabId)} requested=${runtimeState.requestedUrl} ` +
+      `committedHost=${this.describeNavigationUrl(runtimeState.committedUrl)} ` +
+      `tabHost=${this.describeNavigationUrl(tab.url)} ` +
+      `runtimeRevision=${runtimeState.runtimeRevision} navigationRevision=${effectiveNavigationRevision} ` +
+      `existingRuntime=${this.runtimeFaviconUrlByTabId.get(key) ?? 'none'} ` +
+      `existingPending=${this.pendingFaviconUrlByTabId.get(key) ?? 'none'} ` +
+      `existingData=${this.faviconDataUriByTabId.has(key)} ` +
+      `incomingSource=${authoritative ? 'callback' : 'fallback'} ` +
+      `existingSource=${this.runtimeFaviconSourceByTabId.get(key) ?? 'none'}`);
+    const existingSource = this.runtimeFaviconSourceByTabId.get(key);
+    const existingForUrl = this.hasRuntimeTabFaviconForUrl(tabId, navigationUrl);
+    const existingData = this.faviconDataUriByTabId.has(key);
+    if ((!authoritative && (existingForUrl || existingData)) ||
+      (authoritative && existingSource === 'callback' && (existingForUrl || existingData))) {
+      this.traceFavicon('PERSIST_IGNORED', tabId, navigationUrl,
+        `reason=already_present incomingSource=${authoritative ? 'callback' : 'fallback'} ` +
+        `existingSource=${existingSource ?? 'none'} existingForUrl=${existingForUrl} existingData=${existingData}`);
+      return;
+    }
+    if (authoritative) {
+      this.faviconDataUriByTabId.delete(key);
+    }
+    const capturedUrl = navigationUrl;
+    const captureSequence = (this.faviconCaptureSequenceByTabId.get(key) ?? 0) + 1;
+    this.faviconCaptureSequenceByTabId.set(key, captureSequence);
+    // ArkWeb owns the callback PixelMap and may recycle it at PageEnd. Make a
+    // private copy solely for PNG encoding. The tab strip intentionally does
+    // not retain a PixelMap: its UI source is the stable favicon URL until the
+    // encoded data URI is ready. This keeps an unrelated new-tab render from
+    // invalidating an existing tab's icon.
+    const encodingPixelMap = cloneFaviconPixelMap(favicon);
+    this.traceFavicon('PERSIST_CLONED', tabId, capturedUrl,
+      `encoding=${encodingPixelMap ? this.describePixelMap(encodingPixelMap) : 'none'} ` +
+      `generation=${this.getFaviconGeneration(tabId)} sequence=${captureSequence}`);
+    if (!encodingPixelMap) {
+      this.pendingFaviconUrlByTabId.delete(key);
+      this.traceFavicon('ENCODE_FAILED', tabId, capturedUrl, 'reason=encoding_clone_failed');
+      return;
+    }
+    this.pendingFaviconUrlByTabId.set(key, capturedUrl);
+    this.runtimeFaviconSourceByTabId.set(key, authoritative ? 'callback' : 'fallback');
+    // Register the navigation without retaining a native PixelMap. This entry
+    // prevents a stale delayed capture from replacing the current document.
+    this.updateRuntimeTabFavicon(tabId, null, capturedUrl, false);
+    this.traceFavicon('RUNTIME_SET', tabId, capturedUrl, 'presentationSource=url_or_data_uri');
 
-  private hasRuntimeTabFaviconForCurrentTab(tabId: TabId): boolean { throw new Error('Pending patch implementation'); }
+    // Reuse an already encoded favicon immediately. This keeps the tab strip
+    // on a local, stable image when a new tab is opened or an old tab is
+    // rebound by ArkUI, instead of starting another remote Image load.
+    const faviconCacheKey = normalizeFaviconCacheKey(tab.faviconUrl);
+    const cachedDataUri = faviconCacheKey.length > 0 ? this.faviconDataUriByUrl.get(faviconCacheKey) ?? '' : '';
+    if (cachedDataUri.length > 0) {
+      this.pendingFaviconUrlByTabId.delete(key);
+      this.faviconDataUriByTabId.set(key, cachedDataUri);
+      this.updateRuntimeTabFaviconDataUri(tabId, capturedUrl, cachedDataUri);
+      this.traceFavicon('CACHE_HIT', tabId, capturedUrl,
+        `cacheKey=${faviconCacheKey} dataUriLength=${cachedDataUri.length}`);
+      this.bookmarkManager.refreshBookmark(tab.url, tab.title, cachedDataUri);
+      // The encoding copy is unnecessary on a cache hit. Release it here
+      // rather than waiting for the async encode path, which is skipped.
+      if (encodingPixelMap) {
+        this.releaseFaviconPixelMap(encodingPixelMap);
+      }
+      return;
+    }
+
+    this.traceFavicon('ENCODE_BEGIN', tabId, capturedUrl, this.describePixelMap(encodingPixelMap));
+    const generation = this.getFaviconGeneration(tabId);
+    encodeFaviconDataUri(encodingPixelMap).then((dataUri) => {
+      const currentTab = this.findTab(tabId);
+      const currentRuntimeState = this.getTabWebRuntimeState(tabId);
+      const pendingUrl = this.pendingFaviconUrlByTabId.get(key) ?? '';
+      if (!dataUri || !currentTab || !isSameHttpDocumentUrl(currentTab.url, capturedUrl) ||
+        !this.isCurrentTabRuntime(tabId, runtime) ||
+        currentRuntimeState.runtimeRevision !== runtime.revision ||
+        currentRuntimeState.navigationRevision !== effectiveNavigationRevision ||
+        (currentRuntimeState.navigationUrl.length > 0 &&
+          !isSameHttpDocumentUrl(currentRuntimeState.navigationUrl, capturedUrl)) ||
+        this.getFaviconGeneration(tabId) !== generation ||
+        this.faviconCaptureSequenceByTabId.get(key) !== captureSequence ||
+        !isSameHttpDocumentUrl(pendingUrl, capturedUrl) ||
+        (faviconCacheKey.length > 0 && normalizeFaviconCacheKey(currentTab?.faviconUrl) !== faviconCacheKey)) {
+        if (isSameHttpDocumentUrl(pendingUrl, capturedUrl)) {
+          this.pendingFaviconUrlByTabId.delete(key);
+        }
+        this.traceFavicon('ENCODE_IGNORED', tabId, capturedUrl,
+          `hasData=${!!dataUri} generation=${this.getFaviconGeneration(tabId)}/${generation} ` +
+          `sequence=${this.faviconCaptureSequenceByTabId.get(key) ?? 0}/${captureSequence}`);
+        return;
+      }
+      this.pendingFaviconUrlByTabId.delete(key);
+      this.faviconDataUriByTabId.set(key, dataUri);
+      if (faviconCacheKey.length > 0) {
+        this.faviconDataUriByUrl.set(faviconCacheKey, dataUri);
+      }
+      this.updateRuntimeTabFaviconDataUri(tabId, capturedUrl, dataUri);
+      this.traceFavicon('ENCODE_APPLIED', tabId, capturedUrl,
+        `dataUriLength=${dataUri.length} runtime=retained`);
+      this.bookmarkManager.refreshBookmark(currentTab.url, currentTab.title, dataUri);
+    }).catch(() => {
+      if (isSameHttpDocumentUrl(this.pendingFaviconUrlByTabId.get(key) ?? '', capturedUrl)) {
+        this.pendingFaviconUrlByTabId.delete(key);
+      }
+      this.traceFavicon('ENCODE_FAILED', tabId, capturedUrl);
+    }).finally(() => {
+      this.releaseFaviconPixelMap(encodingPixelMap);
+    });
+  }
+
+  private hasRuntimeTabFaviconForCurrentTab(tabId: TabId): boolean {
+    const tab = this.findTab(tabId);
+    return !!tab && this.hasRuntimeTabFaviconForUrl(tabId, tab.url);
+  }
 
   /**
    * onFaviconReceived does not include a URL. The controller URL is normally
@@ -6110,163 +6695,988 @@ export struct BrowserPage {
    * onPageBegin. Accept the callback when it matches any URL belonging to the
    * active navigation generation, and use that URL for async validation.
    */
-  private resolveFaviconNavigationUrl(tabId: TabId, runtime: WebRuntime, tabUrl: string): string { throw new Error('Pending patch implementation'); }
+  private resolveFaviconNavigationUrl(tabId: TabId, runtime: WebRuntime, tabUrl: string): string {
+    const controllerUrl = this.readControllerUrl(runtime.controller);
 
-  private readControllerUrl(controller: webview.WebviewController): string { throw new Error('Pending patch implementation'); }
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    const candidates: string[] = [
+      runtimeState.requestedUrl,
+      runtimeState.committedUrl,
+      tabUrl,
+    ].filter((url: string) => this.isHttpUrl(url));
 
-  private beginFaviconGeneration(tabId: TabId, expectedUrl: string = ''): void { throw new Error('Pending patch implementation'); }
+    if (controllerUrl.length > 0) {
+      if (!this.isHttpUrl(controllerUrl)) {
+        return '';
+      }
+      if (candidates.length > 0 && !candidates.some((url: string) =>
+        isSameHttpDocumentUrl(controllerUrl, url))) {
+        return '';
+      }
+      return controllerUrl;
+    }
 
-  private getFaviconGeneration(tabId: TabId): number { throw new Error('Pending patch implementation'); }
+    return candidates.length > 0 ? candidates[0] : '';
+  }
+
+  private readControllerUrl(controller: webview.WebviewController): string {
+    try {
+      return controller.getUrl().trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  private beginFaviconGeneration(tabId: TabId, expectedUrl: string = ''): void {
+    const key = String(tabId);
+    const oldGeneration = this.faviconGenerationByTabId.get(key) ?? 0;
+    this.traceFavicon('GENERATION_BEGIN', tabId, this.findTab(tabId)?.url ?? '',
+      `oldGeneration=${oldGeneration} oldRuntime=${this.runtimeFaviconUrlByTabId.get(key) ?? 'none'} ` +
+      `oldPending=${this.pendingFaviconUrlByTabId.get(key) ?? 'none'} ` +
+      `oldData=${this.faviconDataUriByTabId.has(key)}`);
+    const generation = (this.faviconGenerationByTabId.get(key) ?? 0) + 1;
+    this.faviconGenerationByTabId.set(key, generation);
+    this.faviconGenerationExpectedUrlByTabId.set(key, expectedUrl.trim());
+    this.faviconGenerationAwaitingPageBeginByTabId.set(key, true);
+    this.faviconDataUriByTabId.delete(key);
+    this.pendingFaviconUrlByTabId.delete(key);
+  }
+
+  private getFaviconGeneration(tabId: TabId): number {
+    return this.faviconGenerationByTabId.get(String(tabId)) ?? 0;
+  }
 
   private updateRuntimeTabFavicon(
     tabId: TabId,
     favicon: PixelMap | null,
     navigationUrl: string,
     ownedByApp: boolean = false,
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    const key = String(tabId);
+    const removedEntries = this.runtimeTabFavicons.filter((item: TabFaviconPresentation) => item.tabId === key);
+    const nextEntries = this.runtimeTabFavicons.filter((item: TabFaviconPresentation) => item.tabId !== key);
+    this.runtimeFaviconRevision += 1;
+    nextEntries.push({
+      tabId: key,
+      favicon: favicon,
+      revision: this.runtimeFaviconRevision,
+      ownedByApp,
+      source: this.runtimeFaviconSourceByTabId.get(key) ?? 'callback',
+    });
+    this.runtimeTabFavicons = nextEntries;
+    this.runtimeFaviconUrlByTabId.set(key, navigationUrl);
+    this.releaseOwnedRuntimeFavicons(removedEntries);
+    this.traceFavicon('RUNTIME_LIST_UPDATED', tabId, navigationUrl,
+      `revision=${this.runtimeFaviconRevision} entries=${this.runtimeTabFavicons.length} ` +
+      `removed=${removedEntries.map((item: TabFaviconPresentation) =>
+        `${item.revision}:${item.ownedByApp ? 'owned' : 'native'}`).join(',') || 'none'} ` +
+      `ownedByApp=${ownedByApp}`);
+  }
 
-  private updateRuntimeTabFaviconDataUri(tabId: TabId, navigationUrl: string, dataUri: string): void { throw new Error('Pending patch implementation'); }
+  private updateRuntimeTabFaviconDataUri(tabId: TabId, navigationUrl: string, dataUri: string): void {
+    const key = String(tabId);
+    const entry = this.runtimeTabFavicons.find((item: TabFaviconPresentation) => item.tabId === key);
+    if (!entry || !isSameHttpDocumentUrl(this.runtimeFaviconUrlByTabId.get(key) ?? '', navigationUrl)) {
+      return;
+    }
+    this.runtimeFaviconRevision += 1;
+    this.runtimeTabFavicons = this.runtimeTabFavicons.map((item: TabFaviconPresentation) => {
+      if (item.tabId !== key) {
+        return item;
+      }
+      return {
+        tabId: item.tabId,
+        favicon: item.favicon,
+        revision: this.runtimeFaviconRevision,
+        dataUri: dataUri,
+        ownedByApp: item.ownedByApp,
+        source: item.source,
+      };
+    });
+    this.traceFavicon('DATA_URI_SET', tabId, navigationUrl,
+      `revision=${this.runtimeFaviconRevision} dataUriLength=${dataUri.length}`);
+  }
 
-  private handleTabLoadError(tabId: TabId, runtime: WebRuntime, event: OnErrorReceiveEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabLoadError(tabId: TabId, runtime: WebRuntime, event: OnErrorReceiveEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    if (this.showContextMenu && this.pendingContextMenu?.tabId === String(tabId)) {
+      this.closeContextMenu();
+    }
+    const url = event.request.getRequestUrl();
+    if (!this.isCurrentMainFrameRequest(tabId, event.request.isMainFrame(), url)) {
+      return;
+    }
+    if (!canFailWebNavigation(this.getTabWebRuntimeState(tabId).navigationLifecycle)) {
+      return;
+    }
+    const errorInfo = this.readWebResourceErrorInfo(event.error);
+    this.markTabLoadFailed(tabId, url);
+    this.invalidateTabFavicon(tabId);
+    this.applyViewState(this.viewModel.updateTabLoadFailed(tabId, url), false, false);
+    this.setTabBrowserWebError(createBrowserWebError({
+      tabId: String(tabId),
+      kind: 'network',
+      url,
+      errorCode: errorInfo.code,
+      detail: errorInfo.info,
+    }));
+  }
 
-  private handleTabHttpError(tabId: TabId, runtime: WebRuntime, event: OnHttpErrorReceiveEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabHttpError(tabId: TabId, runtime: WebRuntime, event: OnHttpErrorReceiveEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const url = event.request.getRequestUrl();
+    if (!this.isCurrentMainFrameRequest(tabId, event.request.isMainFrame(), url)) {
+      return;
+    }
+    if (!canFailWebNavigation(this.getTabWebRuntimeState(tabId).navigationLifecycle)) {
+      return;
+    }
+
+    let responseCode = 0;
+    let responseReason = '';
+    let responseData = '';
+    let responseHeaders: BrowserResponseHeader[] = [];
+    try {
+      responseCode = event.response.getResponseCode();
+      responseReason = event.response.getReasonMessage();
+      responseData = event.response.getResponseData();
+      responseHeaders = event.response.getResponseHeader();
+    } catch (_) {
+    }
+
+    // ArkWeb still renders a server supplied 4xx/5xx document. Only provide
+    // the native fallback when the response has no body to render.
+    if (hasHttpResponseBody(responseData, responseHeaders)) {
+      return;
+    }
+    this.markTabLoadFailed(tabId, url);
+    this.invalidateTabFavicon(tabId);
+    this.applyViewState(this.viewModel.updateTabLoadFailed(tabId, url), false, false);
+    this.setTabBrowserWebError(createBrowserWebError({
+      tabId: String(tabId),
+      kind: 'http',
+      url,
+      statusCode: responseCode,
+      errorCode: responseCode > 0 ? `HTTP ${String(responseCode)}` : 'HTTP_ERROR',
+      detail: responseReason,
+    }));
+  }
 
   private handleTabRenderProcessNotResponding(
     tabId: TabId,
     runtime: WebRuntime,
     data: RenderProcessNotRespondingData,
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    const tab = this.findTab(tabId);
+    if (!tab || tab.loadState === 'home' || !this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    this.setTabBrowserWebError(createBrowserWebError({
+      tabId: String(tabId),
+      kind: 'renderer',
+      url: this.getTabErrorUrl(tabId),
+      errorCode: 'RENDERER_UNRESPONSIVE',
+      detail: data.reason === RenderProcessNotRespondingReason.NAVIGATION_COMMIT_TIMEOUT
+        ? '网页加载超时，可以重新加载页面。'
+        : '网页进程没有及时响应，可以重新加载页面。',
+    }));
+  }
 
-  private handleTabRenderProcessResponding(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+  private handleTabRenderProcessResponding(tabId: TabId, runtime: WebRuntime): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const current = findBrowserWebError(this.browserWebErrors, String(tabId));
+    if (current?.kind === 'renderer' && current.errorCode === 'RENDERER_UNRESPONSIVE') {
+      this.clearTabBrowserWebError(tabId, 'renderer');
+    }
+  }
 
-  private handleTabRenderExited(tabId: TabId, runtime: WebRuntime, event: OnRenderExitedEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabRenderExited(tabId: TabId, runtime: WebRuntime, event: OnRenderExitedEvent): void {
+    const tab = this.findTab(tabId);
+    if (!tab || tab.loadState === 'home' || !this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const url = this.getTabErrorUrl(tabId);
+    this.markTabLoadFailed(tabId, url);
+    this.invalidateTabFavicon(tabId);
+    this.applyViewState(this.viewModel.updateTabLoadFailed(tabId, url), false, false);
+    this.setTabBrowserWebError(createBrowserWebError({
+      tabId: String(tabId),
+      kind: 'renderer',
+      url,
+      errorCode: `RENDERER_EXIT_${String(event.renderExitReason)}`,
+      detail: '网页进程异常退出，可以重新加载页面。',
+    }));
+  }
 
-  private readWebResourceErrorInfo(error: WebResourceError): WebResourceErrorInfo { throw new Error('Pending patch implementation'); }
+  private readWebResourceErrorInfo(error: WebResourceError): WebResourceErrorInfo {
+    let code = '';
+    let info = '';
+    try {
+      code = String(error.getErrorCode());
+    } catch (_) {
+    }
+    try {
+      info = error.getErrorInfo();
+    } catch (_) {
+    }
+    return { code, info };
+  }
 
-  private getTabErrorUrl(tabId: TabId): string { throw new Error('Pending patch implementation'); }
+  private getTabErrorUrl(tabId: TabId): string {
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    if (runtimeState.requestedUrl.length > 0) {
+      return runtimeState.requestedUrl;
+    }
+    if (runtimeState.committedUrl.length > 0) {
+      return runtimeState.committedUrl;
+    }
+    return this.findTab(tabId)?.url ?? '';
+  }
 
-  private isCurrentMainFrameRequest(tabId: TabId, isMainFrame: boolean, url: string): boolean { throw new Error('Pending patch implementation'); }
+  private isCurrentMainFrameRequest(tabId: TabId, isMainFrame: boolean, url: string): boolean {
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    const tab = this.findTab(tabId);
+    return isCurrentMainFrameNavigation(isMainFrame, url, [
+      runtimeState.requestedUrl,
+      runtimeState.committedUrl,
+      tab?.url ?? '',
+    ]);
+  }
 
-  private setTabBrowserWebError(error: BrowserWebErrorState): void { throw new Error('Pending patch implementation'); }
+  private setTabBrowserWebError(error: BrowserWebErrorState): void {
+    this.browserWebErrors = upsertBrowserWebError(this.browserWebErrors, error);
+  }
 
-  private clearTabBrowserWebError(tabId: TabId, kind?: BrowserWebErrorKind): void { throw new Error('Pending patch implementation'); }
+  private clearTabBrowserWebError(tabId: TabId, kind?: BrowserWebErrorKind): void {
+    this.browserWebErrors = clearBrowserWebError(this.browserWebErrors, String(tabId), kind);
+  }
 
-  private clearRuntimeTabFavicon(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private clearRuntimeTabFavicon(tabId: TabId): void {
+    const key = String(tabId);
+    const removedEntries = this.runtimeTabFavicons.filter((item: TabFaviconPresentation) => item.tabId === key);
+    const nextEntries = this.runtimeTabFavicons.filter((item: TabFaviconPresentation) => item.tabId !== key);
+    if (nextEntries.length !== this.runtimeTabFavicons.length) {
+      this.runtimeTabFavicons = nextEntries;
+    }
+    this.runtimeFaviconUrlByTabId.delete(key);
+    this.runtimeFaviconSourceByTabId.delete(key);
+    this.releaseOwnedRuntimeFavicons(removedEntries);
+    this.traceFavicon('RUNTIME_CLEARED', tabId, '',
+      `removed=${removedEntries.length} ` +
+      `entries=${removedEntries.map((item: TabFaviconPresentation) =>
+        `${item.revision}:${item.ownedByApp ? 'owned' : 'native'}`).join(',') || 'none'}`);
+  }
 
-  private releaseOwnedRuntimeFavicons(entries: TabFaviconPresentation[]): void { throw new Error('Pending patch implementation'); }
+  private releaseOwnedRuntimeFavicons(entries: TabFaviconPresentation[]): void {
+    entries.forEach((entry: TabFaviconPresentation) => {
+      if (entry.ownedByApp && entry.favicon) {
+        this.releaseFaviconPixelMap(entry.favicon);
+      }
+    });
+  }
 
-  private releaseFaviconPixelMap(favicon: PixelMap): void { throw new Error('Pending patch implementation'); }
+  private releaseFaviconPixelMap(favicon: PixelMap): void {
+    // Let ArkUI finish the frame that detached the old Image before releasing
+    // its backing store. This matters when a TabItem is recreated by the
+    // favicon revision at the same time as PageEnd updates the tab model.
+    setTimeout(() => {
+      const pixelInfo = this.describePixelMap(favicon);
+      favicon.release().catch(() => {
+        hilog.warn(FAVICON_LOG_DOMAIN, FAVICON_LOG_TAG,
+          'PIXELMAP_RELEASE_FAILED %{public}s', pixelInfo);
+      });
+    }, FAVICON_RELEASE_DELAY_MS);
+  }
 
-  private describePixelMap(favicon: PixelMap): string { throw new Error('Pending patch implementation'); }
+  private describePixelMap(favicon: PixelMap): string {
+    try {
+      const info = favicon.getImageInfoSync();
+      return `size=${info.size.width}x${info.size.height} bytes=${favicon.getPixelBytesNumber()}`;
+    } catch (_) {
+      return 'pixelMapInfo=unavailable';
+    }
+  }
 
-  private traceFavicon(stage: string, tabId: TabId, url: string = '', detail: string = ''): void { throw new Error('Pending patch implementation'); }
+  private traceFavicon(stage: string, tabId: TabId, url: string = '', detail: string = ''): void {
+    const key = String(tabId);
+    const tab = this.findTab(tabId);
+    const runtimeEntry = this.runtimeTabFavicons.find((item: TabFaviconPresentation) => item.tabId === key);
+    const faviconUrl = tab?.faviconUrl ?? '';
+    const cachedDataUri = this.faviconDataUriByTabId.get(key) ?? '';
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    hilog.info(FAVICON_LOG_DOMAIN, FAVICON_LOG_TAG,
+      '%{public}s tab=%{public}s url=%{public}s loading=%{public}s runtime=%{public}s runtimeRev=%{public}d ' +
+      'stateRuntimeRev=%{public}d navigationRev=%{public}d modelIcon=%{public}s cache=%{public}s %{public}s',
+      stage, key, url, String(tab?.isLoading ?? false), String(runtimeEntry !== undefined),
+      runtimeEntry?.revision ?? 0, runtimeState.runtimeRevision, runtimeState.navigationRevision,
+      faviconUrl.length > 0 ? `${faviconUrl.slice(0, 24)}(${faviconUrl.length})` : 'none',
+      cachedDataUri.length > 0 ? `data(${cachedDataUri.length})` : 'none', detail);
+  }
 
-  private tracePermission(stage: string, detail: string): void { throw new Error('Pending patch implementation'); }
+  private tracePermission(stage: string, detail: string): void {
+    const message = `PermissionTrace ${stage} ${detail}`;
+    hilog.info(FAVICON_LOG_DOMAIN, 'PermissionTrace', '%{public}s', message);
+    // Keep permission diagnostics visible in the same stream currently used
+    // by the device test procedure.
+    hilog.info(FAVICON_LOG_DOMAIN, FAVICON_LOG_TAG, '%{public}s', message);
+  }
 
   private traceNavigationState(
     stage: string,
     tabId: TabId | null,
     state: ControllerNavigationState | null,
     detail: string = '',
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    // Navigation state may contain URLs, history entries and runtime identifiers.
+    // Keep this diagnostic event constant so no page or runtime data reaches logs.
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG, 'NAV_STATE_UPDATED');
+  }
 
   /** Keep navigation diagnostics useful without exposing full paths/query strings. */
-  private describeNavigationUrl(url: string): string { throw new Error('Pending patch implementation'); }
+  private describeNavigationUrl(url: string): string {
+    const value = url.trim();
+    if (value.length === 0) {
+      return 'none';
+    }
+    try {
+      const match = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]+)/i.exec(value);
+      if (match && match[1]) {
+        return match[1];
+      }
+    } catch (_) {
+    }
+    return value.split(/[/?#]/, 1)[0] || 'present';
+  }
 
-  private describeNavigationLifecycle(state: WebNavigationLifecycleState): string { throw new Error('Pending patch implementation'); }
+  private describeNavigationLifecycle(state: WebNavigationLifecycleState): string {
+    return `generation=${state.generation},began=${state.beganGeneration},` +
+      `completed=${state.completedGeneration},suppressed=${String(state.suppressPageCallbacks)}`;
+  }
 
-  private hasRuntimeTabFaviconForUrl(tabId: TabId, url: string): boolean { throw new Error('Pending patch implementation'); }
+  private hasRuntimeTabFaviconForUrl(tabId: TabId, url: string): boolean {
+    const key = String(tabId);
+    const faviconUrl = this.runtimeFaviconUrlByTabId.get(key);
+    if (!faviconUrl || !isSameHttpDocumentUrl(faviconUrl, url)) {
+      return false;
+    }
+    return this.runtimeTabFavicons.some((item: TabFaviconPresentation) => item.tabId === key);
+  }
 
-  private hasPendingFaviconForUrl(tabId: TabId, url: string): boolean { throw new Error('Pending patch implementation'); }
+  private hasPendingFaviconForUrl(tabId: TabId, url: string): boolean {
+    const pendingUrl = this.pendingFaviconUrlByTabId.get(String(tabId));
+    return !!pendingUrl && isSameHttpDocumentUrl(pendingUrl, url);
+  }
 
-  private invalidateTabFavicon(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private invalidateTabFavicon(tabId: TabId): void {
+    this.beginFaviconGeneration(tabId);
+    this.clearRuntimeTabFavicon(tabId);
+  }
 
-  private getActiveRuntime(): WebRuntime | null { throw new Error('Pending patch implementation'); }
+  private getActiveRuntime(): WebRuntime | null {
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (!activeTabId) {
+      return null;
+    }
+    return this.webViewManager.get(activeTabId);
+  }
 
-  private getActiveController(): webview.WebviewController | null { throw new Error('Pending patch implementation'); }
+  private getActiveController(): webview.WebviewController | null {
+    return this.getActiveRuntime()?.controller ?? null;
+  }
 
-  private shouldRenderTabWeb(tab: Tab): boolean { throw new Error('Pending patch implementation'); }
+  private shouldRenderTabWeb(tab: Tab): boolean {
+    // Read the revision so an LRU eviction invalidates this render decision and
+    // unmounts the native Web view whose runtime was released.
+    const mountRevision = this.runtimeMountRevision;
+    if (mountRevision < 0) {
+      return false;
+    }
+    // Keep already-live runtimes mounted for session continuity. A tab whose
+    // runtime was evicted is recreated only when it becomes active and is
+    // needed for a real web document; home tabs do not allocate a WebView.
+    return this.webViewManager.has(tab.id) ||
+      (!this.showHome && this.isActiveTabId(tab.id));
+  }
 
-  private getTabWebWidth(tabId: TabId): Length { throw new Error('Pending patch implementation'); }
+  private getTabWebWidth(tabId: TabId): Length {
+    // ArkWeb uses a native rendering layer. Opacity alone does not reliably stop an
+    // inactive Web from covering the ArkUI new-tab home page.
+    const tab = this.findTab(tabId);
+    return this.isActiveTabId(tabId) && tab?.loadState !== 'home' ? '100%' : 1;
+  }
 
-  private getTabWebHeight(tabId: TabId): Length { throw new Error('Pending patch implementation'); }
+  private getTabWebHeight(tabId: TabId): Length {
+    const tab = this.findTab(tabId);
+    return this.isActiveTabId(tabId) && tab?.loadState !== 'home' ? '100%' : 1;
+  }
 
-  private getTabWebOpacity(tabId: TabId): number { throw new Error('Pending patch implementation'); }
+  private getTabWebOpacity(tabId: TabId): number {
+    const tab = this.findTab(tabId);
+    return this.isActiveTabId(tabId) && tab?.loadState !== 'home' ? 1 : 0;
+  }
 
-  private onZoomOutWindow(): void { throw new Error('Pending patch implementation'); }
+  private onZoomOutWindow(): void {
+    this.windowManager.zoomOut(this.getUIContext()).catch(() => {
+    });
+  }
 
-  private onZoomInWindow(): void { throw new Error('Pending patch implementation'); }
+  private onZoomInWindow(): void {
+    this.windowManager.zoomIn(this.getUIContext()).catch(() => {
+    });
+  }
 
-  private onMinimizeWindow(): void { throw new Error('Pending patch implementation'); }
+  private onMinimizeWindow(): void {
+    this.windowManager.minimize(this.getUIContext()).catch(() => {
+    });
+  }
 
-  private onMaximizeWindow(): void { throw new Error('Pending patch implementation'); }
+  private onMaximizeWindow(): void {
+    this.windowManager.maximize(this.getUIContext()).catch(() => {
+    });
+  }
 
-  private onCloseWindow(): void { throw new Error('Pending patch implementation'); }
+  private onCloseWindow(): void {
+    this.windowManager.close(this.getUIContext()).catch(() => {
+    });
+  }
 
-  private openBookmarkBarItem(bookmark: BookmarkItem): void { throw new Error('Pending patch implementation'); }
+  private openBookmarkBarItem(bookmark: BookmarkItem): void {
+    if (bookmark.isFolder) {
+      this.openBookmarksManager();
+      return;
+    }
+    this.handleAddressSubmit(bookmark.url);
+  }
 
   private async handleDownloadStart(tabId: TabId, runtime: WebRuntime,
-    event: OnDownloadStartEvent): Promise<void> { throw new Error('Pending patch implementation'); }
+    event: OnDownloadStartEvent): Promise<void> {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab) {
+      return;
+    }
+    const currentPageUrl = tab.url;
+    let currentPageTitle: string | undefined = undefined;
+    const controller = runtime.controller;
+    if (controller) {
+      try {
+        currentPageTitle = controller.getTitle();
+      } catch (_) {
+      }
+    }
 
-  private async startImageDownload(imageUrl: string, tab: Tab): Promise<void> { throw new Error('Pending patch implementation'); }
+    const fileName = extractFileNameFromContentDisposition(event.contentDisposition) ||
+      event.url.split(/[\\/?#]/).pop() || 'download';
+    const hostContext = this.getUIContext().getHostContext();
+    if (!hostContext) {
+      return;
+    }
+    const fileUri = await this.downloadSettingsService.chooseDownloadFile(
+      hostContext, fileName, event.mimetype);
+    if (fileUri.trim().length === 0) {
+      return;
+    }
+    this.downloadManager.startWebDownload({
+      sourceUrl: event.url,
+      contentDisposition: event.contentDisposition,
+      mimeType: event.mimetype,
+      pageUrl: currentPageUrl,
+      pageTitle: currentPageTitle || tab.title,
+      userAgent: event.userAgent,
+      contentLength: event.contentLength,
+      isPrivate: tab.isPrivate,
+      downloadFileUri: fileUri,
+    }, hostContext).catch(() => {
+    });
+  }
 
-  private handlePermissionDialogDecision(): void { throw new Error('Pending patch implementation'); }
+  private async startImageDownload(imageUrl: string, tab: Tab): Promise<void> {
+    const imageMimeType = inferImageMimeType(imageUrl, 'image/*');
+    const fileName = buildImageDownloadFileName(imageUrl);
+    hilog.info(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+      'IMAGE_SAVE_BEGIN sourceLength=%{public}d fileNameLength=%{public}d pageLength=%{public}d private=%{public}s',
+      imageUrl.length, fileName.length, tab.url.length, String(tab.isPrivate));
+    const hostContext = this.getUIContext().getHostContext();
+    if (!hostContext) {
+      hilog.error(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+        'IMAGE_SAVE_ABORT reason=no_host_context');
+      return;
+    }
+    const fileUri = await this.downloadSettingsService.chooseDownloadFile(
+      hostContext, fileName, imageMimeType);
+    hilog.info(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+      'IMAGE_SAVE_PICKER_RESULT fileUriPresent=%{public}s fileNameLength=%{public}d',
+      String(fileUri.trim().length > 0), fileName.length);
+    if (fileUri.trim().length === 0) {
+      hilog.info(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+        'IMAGE_SAVE_ABORT reason=picker_cancelled');
+      return;
+    }
+    const task = await this.downloadManager.startWebDownload({
+      sourceUrl: imageUrl,
+      suggestedFileName: fileName,
+      mimeType: imageMimeType,
+      pageUrl: tab.url,
+      pageTitle: tab.title,
+      userAgent: this.uaManager.getUserAgent(this.selectedUaMode),
+      isPrivate: tab.isPrivate,
+      downloadFileUri: fileUri,
+    }, hostContext);
+    hilog.info(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+      'IMAGE_SAVE_TASK_CREATED task=%{public}s fileUriPresent=%{public}s',
+      task.id, String(fileUri.trim().length > 0));
+  }
 
-  private handlePermissionDialogCancel(): void { throw new Error('Pending patch implementation'); }
+  private handlePermissionDialogDecision(): void {
+    if (this.permissionDecisionPending) {
+      return;
+    }
+    const activeRequest = this.permissionManager.getActiveRequest();
+    if (!activeRequest) {
+      return;
+    }
 
-  private async ensureSystemPermission(permissionType: SitePermissionType): Promise<boolean> { throw new Error('Pending patch implementation'); }
+    this.permissionDecisionPending = true;
+    this.tracePermission('BROWSER_PERMISSION_PROMPT_DECISION',
+      `type=${activeRequest.permissionType} decision=allow prompt=custom`);
+    this.ensureSystemPermission(activeRequest.permissionType)
+      .then((granted: boolean) => {
+        this.permissionManager.resolveActiveRequest(
+          granted ? 'allow' : 'deny',
+          granted ? this.permissionRememberChoice : false
+        );
+      })
+      .catch(() => {
+        this.tracePermission('SYSTEM_PERMISSION_GATE_ERROR', `type=${activeRequest.permissionType}`);
+        this.permissionManager.resolveActiveRequest('deny', false);
+      });
+  }
 
-  private async handleGeolocationShow(tabId: TabId, runtime: WebRuntime, event: OnGeolocationShowEvent): Promise<void> { throw new Error('Pending patch implementation'); }
+  private handlePermissionDialogCancel(): void {
+    if (this.permissionDecisionPending) {
+      return;
+    }
+    const activeRequest = this.permissionManager.getActiveRequest();
+    if (!activeRequest) {
+      return;
+    }
+    this.tracePermission('BROWSER_PERMISSION_PROMPT_DECISION',
+      `type=${activeRequest.permissionType} decision=deny prompt=custom`);
+    this.permissionManager.resolveActiveRequest('deny', this.permissionRememberChoice);
+  }
+
+  private async ensureSystemPermission(permissionType: SitePermissionType): Promise<boolean> {
+    this.tracePermission('SYSTEM_PERMISSION_GATE_BEGIN',
+      `type=${permissionType} context=${String(this.getUIContext().getHostContext() !== undefined)}`);
+    const granted = await this.permissionService.ensureForSitePermission(
+      this.getUIContext().getHostContext(), permissionType);
+    this.tracePermission('SYSTEM_PERMISSION_GATE_END',
+      `type=${permissionType} granted=${String(granted)}`);
+    return granted;
+  }
+
+  private async handleGeolocationShow(tabId: TabId, runtime: WebRuntime, event: OnGeolocationShowEvent): Promise<void> {
+    this.tracePermission('GEOLOCATION_REQUEST_RECEIVED',
+      `tab=${String(tabId)} origin=${event.origin} currentRuntime=${String(this.isCurrentTabRuntime(tabId, runtime))}`);
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      event.geolocation.invoke(event.origin, false, false);
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab) {
+      event.geolocation.invoke(event.origin, false, false);
+      return;
+    }
+    const origin = event.origin && event.origin.trim().length > 0
+      ? event.origin
+      : extractSiteOriginFromUrl(tab.url);
+
+    try {
+      if (!SITE_PERMISSION_PROMPT_ENABLED) {
+        const systemGranted = await this.ensureSystemPermission('location');
+        this.tracePermission('SITE_PERMISSION_BYPASS',
+          `tab=${String(tabId)} origin=${origin} type=location systemGranted=${String(systemGranted)}`);
+        event.geolocation.invoke(origin, systemGranted, false);
+        return;
+      }
+
+      const result = await this.permissionManager.requestPermission({
+        origin: origin,
+        permissionType: 'location',
+        title: getSitePermissionTitle('location'),
+        message: getSitePermissionMessage(origin, 'location'),
+        allowRememberChoice: true,
+        rememberChoiceDefault: false,
+        metadata: {
+          pageUrl: tab.url,
+          tabId: String(tabId),
+          isPrivate: tab.isPrivate,
+        },
+      });
+
+      if (!this.isCurrentTabRuntime(tabId, runtime)) {
+        event.geolocation.invoke(origin, false, false);
+        return;
+      }
+
+      // A stored browser decision does not guarantee that the OS permission
+      // is still granted. Always reconcile the user decision with the current
+      // platform permission before allowing the web origin.
+      let allow = result.decision === 'allow';
+      if (allow) {
+        allow = await this.ensureSystemPermission('location');
+      }
+      this.tracePermission('GEOLOCATION_RESULT',
+        `tab=${String(tabId)} origin=${origin} decision=${result.decision} ` +
+        `source=${result.source} systemGranted=${String(allow)}`);
+      const shouldPersistKernelDecision = allow && !tab.isPrivate ? result.rememberChoice : false;
+      event.geolocation.invoke(origin, allow, shouldPersistKernelDecision);
+    } catch (_) {
+      event.geolocation.invoke(origin, false, false);
+    }
+  }
 
   private async handleProtectedPermissionRequest(
     tabId: TabId,
     runtime: WebRuntime,
     event: OnPermissionRequestEvent
-  ): Promise<void> { throw new Error('Pending patch implementation'); }
+  ): Promise<void> {
+    this.tracePermission('PROTECTED_PERMISSION_RECEIVED',
+      `tab=${String(tabId)} currentRuntime=${String(this.isCurrentTabRuntime(tabId, runtime))}`);
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      event.request.deny();
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab) {
+      event.request.deny();
+      return;
+    }
+    const request = event.request;
+    const origin = request.getOrigin() || extractSiteOriginFromUrl(tab.url);
+    const resources = request.getAccessibleResource();
+    const grantedResources: string[] = [];
+    this.tracePermission('PROTECTED_PERMISSION_REQUEST',
+      `tab=${String(tabId)} origin=${origin} resources=${resources.join(',')} prompt=browser`);
+
+    try {
+      for (let index = 0; index < resources.length; index++) {
+        const resource = resources[index];
+        const permissionType = mapProtectedResourceToSitePermissionType(resource);
+
+        // Audio is handled by the per-runtime native AudioCapturer bridge
+        // injected at document start. Do not grant ArkWeb's audioBus as well:
+        // on affected PC builds it reports success but delivers silent PCM,
+        // and running both paths can also make the microphone device contend.
+        if (permissionType === 'microphone') {
+          this.tracePermission('MICROPHONE_NATIVE_BYPASS',
+            `tab=${String(tabId)} origin=${origin} resource=${resource}`);
+          continue;
+        }
+
+        // During the temporary bypass, skip the browser's per-site prompt.
+        // Keep the OS-level permission gate for camera/microphone, and allow
+        // other ArkWeb resources so resource-name variations do not block a
+        // page unnecessarily.
+        if (!SITE_PERMISSION_PROMPT_ENABLED) {
+          let allow = true;
+          if (permissionType) {
+            allow = await this.ensureSystemPermission(permissionType);
+          }
+          this.tracePermission('SITE_PERMISSION_BYPASS',
+            `tab=${String(tabId)} origin=${origin} resource=${resource} ` +
+            `type=${permissionType ?? 'unmapped'} systemGranted=${String(allow)}`);
+          if (allow) {
+            grantedResources.push(resource);
+          }
+          continue;
+        }
+
+        if (!permissionType) {
+          continue;
+        }
+
+        const result = await this.permissionManager.requestPermission({
+          origin: origin,
+          permissionType: permissionType,
+          title: getSitePermissionTitle(permissionType),
+          message: getSitePermissionMessage(origin, permissionType),
+          allowRememberChoice: true,
+          rememberChoiceDefault: false,
+          metadata: {
+            pageUrl: tab.url,
+            tabId: String(tabId),
+            isPrivate: tab.isPrivate,
+          },
+        });
+
+        if (!this.isCurrentTabRuntime(tabId, runtime)) {
+          request.deny();
+          return;
+        }
+
+        // ArkWeb only receives a grant after both the browser prompt and the
+        // corresponding system CAMERA/MICROPHONE permission succeed. This
+        // check is required for prompt and stored decisions alike.
+        let allow = result.decision === 'allow';
+        if (allow) {
+          allow = await this.ensureSystemPermission(permissionType);
+        }
+        this.tracePermission('PROTECTED_PERMISSION_RESULT',
+          `tab=${String(tabId)} origin=${origin} resource=${resource} type=${permissionType} ` +
+          `decision=${result.decision} source=${result.source} systemGranted=${String(allow)}`);
+        if (allow) {
+          grantedResources.push(resource);
+        }
+      }
+
+      if (grantedResources.length > 0) {
+        this.tracePermission('RESOURCE_GRANT',
+          `tab=${String(tabId)} origin=${origin} resources=${grantedResources.join(',')}`);
+        request.grant(grantedResources);
+        return;
+      }
+    } catch (_) {
+      this.tracePermission('RESOURCE_GRANT_FAILED', `tab=${String(tabId)} origin=${origin}`);
+    }
+
+    this.tracePermission('RESOURCE_DENY',
+      `tab=${String(tabId)} origin=${origin} requested=${resources.join(',')}`);
+    request.deny();
+  }
 
   @Builder
   private ActionIcon(icon: Resource, onPress: () => void) {
-    Column() {}
+    Row() {
+      Image(icon)
+        .width(16)
+        .height(16)
+        .opacity(0.74);
+    }
+    .width(32)
+    .height(32)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(16)
+    .backgroundColor('#00000000')
+    .onClick(() => onPress());
   }
 
   @Builder
   private MainMenuTriggerIcon() {
-    Column() {}
+    Row() {
+      Image($r('app.media.home_more'))
+        .width(16)
+        .height(16)
+        .opacity(0.74);
+    }
+    .width(32)
+    .height(32)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(16)
+    .backgroundColor(this.showMainMenu ? '#e9edf5' : '#00000000')
+    .onClick(() => {
+      if (this.showMainMenu) {
+        this.closeMainMenu();
+        return;
+      }
+      this.openMainMenu();
+    });
   }
 
   @Builder
   private MainMenuOverlay() {
-    Column() {}
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor('#00000000')
+      .onClick(() => this.closeMainMenu());
+
+    BrowserMenu({
+      items: this.getResolvedMainMenuItems(),
+      activeItemId: this.mainMenuActiveItemId,
+      anchorX: this.getMainMenuAnchorX(),
+      anchorY: this.getMainMenuAnchorY(),
+      menuWidth: this.getResolvedMainMenuWidth(),
+      maxMenuHeight: this.getMainMenuMaxHeight(),
+      maxSubMenuHeight: this.getSubMenuMaxHeight(),
+      zoomPercent: this.pageZoomPercent,
+      useAbsolutePosition: true,
+      subMenuState: this.getActiveMainMenuSubMenuState(),
+      onSelectItem: (item: BrowserMenuItem) => this.handleMainMenuSelect(item),
+      onHoverItem: (item: BrowserMenuItem) => this.updateMainMenuHover(item),
+      onSelectSubMenuItem: (item: BrowserMenuItem) => {
+        if (this.showUaSubMenu) {
+          this.handleUaSubMenuSelect(item);
+          return;
+        }
+        this.handleBookmarksSubMenuSelect(item);
+      },
+      onHoverSubMenuItem: (item: BrowserMenuItem) => {
+        if (this.showUaSubMenu) {
+          this.updateUaSubMenuHover(item);
+          return;
+        }
+        this.updateBookmarksSubMenuHover(item);
+      },
+      onZoomOut: () => this.adjustPageZoom(-10),
+      onZoomIn: () => this.adjustPageZoom(10),
+      onZoomReset: () => this.resetPageZoom(),
+      onRequestClose: () => this.closeMainMenu(),
+      canZoomOut: this.pageZoomPercent > 25,
+      canZoomIn: this.pageZoomPercent < 200,
+    });
   }
 
   @Builder
   private ContextMenuOverlay() {
-    Column() {}
+    BrowserContextMenu({
+      items: this.contextMenuItems,
+      anchorX: this.contextMenuX,
+      anchorY: this.contextMenuY,
+      menuWidth: this.getContextMenuWidth(),
+      maxMenuHeight: this.getContextMenuMaxHeight(),
+      onSelectItem: (item: BrowserContextMenuItem) => this.handleContextMenuSelect(item),
+      onDismiss: () => this.handleContextMenuDismiss(),
+    });
   }
 
   @Builder
   private TabContextMenuOverlay() {
-    Column() {}
+    BrowserContextMenu({
+      items: this.tabContextMenuItems,
+      anchorX: this.tabContextMenuX,
+      anchorY: this.tabContextMenuY,
+      menuWidth: 248,
+      maxMenuHeight: 360,
+      onSelectItem: (item: BrowserContextMenuItem) => this.handleTabContextMenuSelect(item),
+      onDismiss: () => this.closeTabContextMenu(),
+    });
   }
 
   @Builder
   private BookmarkBarContextMenuOverlay() {
-    Column() {}
+    BrowserContextMenu({
+      items: this.bookmarkContextMenuItems,
+      anchorX: this.bookmarkContextMenuX,
+      anchorY: this.bookmarkContextMenuY,
+      menuWidth: Math.min(280, Math.max(220, this.viewportWidth - 24)),
+      maxMenuHeight: Math.min(420, Math.max(160, this.viewportHeight - 24)),
+      onSelectItem: (item: BrowserContextMenuItem) => this.handleBookmarkContextMenuSelect(item),
+      onDismiss: () => this.closeBookmarkContextMenu(),
+    });
   }
 
   @Builder
   private BookmarkFolderMenuOverlay() {
-    Column() {}
+    BrowserContextMenu({
+      items: this.bookmarkFolderMenuItems,
+      anchorX: this.bookmarkFolderMenuX,
+      anchorY: this.bookmarkFolderMenuY,
+      menuWidth: Math.min(280, Math.max(220, this.viewportWidth - 24)),
+      maxMenuHeight: Math.min(420, Math.max(160, this.viewportHeight - 24)),
+      reorderEnabled: true,
+      onSelectItem: (item: BrowserContextMenuItem) => this.handleBookmarkFolderMenuSelect(item),
+      onReorderItem: (sourceItemId: string, targetItemId: string) =>
+        this.handleBookmarkFolderMenuReorder(sourceItemId, targetItemId),
+      onReorderDragStart: (itemId: string) => this.handleBookmarkFolderDragStart(itemId),
+      onReorderDragEnd: () => this.handleBookmarkFolderDragEnd(),
+      onDismiss: () => this.closeBookmarkFolderMenu(),
+    });
   }
 
   @Builder
   private BookmarkRenameOverlay() {
-    Column() {}
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#66000000')
+        .onClick(() => this.cancelBookmarkRename());
+      Column({ space: 12 }) {
+        Text('修改书签名称')
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#20252d');
+        TextInput({ text: this.bookmarkRenameTitle, placeholder: '请输入名称' })
+          .width(320)
+          .height(40)
+          .onChange((value: string) => this.bookmarkRenameTitle = value);
+        Row({ space: 10 }) {
+          Button('取消')
+            .height(34)
+            .onClick(() => this.cancelBookmarkRename());
+          Button('保存')
+            .height(34)
+            .fontColor('#ffffff')
+            .backgroundColor('#1976d2')
+            .enabled(this.bookmarkRenameTitle.trim().length > 0)
+            .onClick(() => this.confirmBookmarkRename());
+        }
+        .width(320)
+        .justifyContent(FlexAlign.End);
+      }
+      .padding(24)
+      .backgroundColor('#ffffff')
+      .borderRadius(8)
+      .onClick(() => {});
+    }
+    .width('100%')
+    .height('100%');
   }
 
   @Builder
   private BookmarkDeleteOverlay() {
-    Column() {}
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#66000000')
+        .onClick(() => this.cancelBookmarkDelete());
+      Column({ space: 14 }) {
+        Text('删除书签')
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#20252d');
+        Text(
+          `确定要删除“${this.bookmarkDeleteTitle}”吗？` +
+          this.bookmarkManager.getBookmarkById(this.bookmarkDeleteId)?.isFolder
+            ? '文件夹中的内容也会被删除。'
+            : ''
+        )
+          .fontSize(14)
+          .fontColor('#555b66')
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Row({ space: 10 }) {
+          Button('取消')
+            .height(34)
+            .onClick(() => this.cancelBookmarkDelete());
+          Button('删除')
+            .height(34)
+            .fontColor('#ffffff')
+            .backgroundColor('#d32f2f')
+            .onClick(() => this.confirmBookmarkDelete());
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End);
+      }
+      .width(360)
+      .constraintSize({ maxWidth: '88%' })
+      .padding(24)
+      .backgroundColor('#ffffff')
+      .borderRadius(8)
+      .onClick(() => {});
+    }
+    .width('100%')
+    .height('100%');
   }
 
   /**
@@ -6278,12 +7688,141 @@ export struct BrowserPage {
    */
   @Builder
   private BookmarkEditOverlay() {
-    Column() {}
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#00000000')
+        .onClick(() => this.closeBookmarkEditDialog());
+      Column({ space: 16 }) {
+        Text(this.bookmarkEditDialogTitle)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#20252d');
+
+        Row({ space: 12 }) {
+          Text('名称')
+            .width(44)
+            .fontSize(14)
+            .fontColor('#5f6368');
+          TextInput({ text: this.bookmarkEditName, placeholder: '请输入名称' })
+            .width(0)
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(14)
+            .backgroundColor('#f1f3f4')
+            .borderRadius(4)
+            .onChange((value: string) => this.bookmarkEditName = value);
+        }
+        .width('100%');
+
+        Row({ space: 12 }) {
+          Text('文件夹')
+            .width(44)
+            .fontSize(14)
+            .fontColor('#5f6368');
+          Select(this.bookmarkEditFolderOptions.map((option: BookmarkEditFolderOption): SelectOption =>
+            ({ value: option.label } as SelectOption)))
+            .width(0)
+            .layoutWeight(1)
+            .height(36)
+            .selected(this.bookmarkEditFolderIndex)
+            .value(this.bookmarkEditFolderOptions[this.bookmarkEditFolderIndex]?.label ?? '')
+            .font({ size: 14 })
+            .onSelect((index: number) => {
+              this.bookmarkEditFolderIndex = index;
+              this.bookmarkEditFolderId = this.bookmarkEditFolderOptions[index]?.id ??
+                BookmarkManager.ROOT_FOLDER_ID;
+            })
+        }
+        .width('100%');
+
+        Row() {
+          Button('移除')
+            .height(36)
+            .backgroundColor(Color.Transparent)
+            .fontColor('#1a73e8')
+            .fontSize(14)
+            .onClick(() => this.removeBookmarkFromEditDialog());
+
+          Blank();
+
+          Button('完成')
+            .width(132)
+            .height(36)
+            .fontColor('#ffffff')
+            .backgroundColor('#1a73e8')
+            .fontSize(14)
+            .enabled(this.bookmarkEditName.trim().length > 0)
+            .onClick(() => this.confirmBookmarkEditDialog());
+        }
+        .width('100%');
+      }
+      .width(this.getBookmarkEditDialogWidth())
+      .padding(20)
+      .backgroundColor('#ffffff')
+      .borderRadius(12)
+      .border({ width: 1, color: '#e3e7ee' })
+      .shadow({ radius: 24, color: '#28000000', offsetX: 0, offsetY: 8 })
+      .position({ x: this.bookmarkEditAnchorX, y: this.bookmarkEditAnchorY })
+      .onClick(() => {});
+    }
+    .width('100%')
+    .height('100%');
   }
 
   @Builder
   private JavaScriptDialogOverlay() {
-    Column() {}
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#55000000')
+        // JavaScript dialogs are modal like Chrome's native dialogs: clicking
+        // outside must not implicitly cancel a confirm/prompt/beforeunload.
+        .onClick(() => {});
+      Column({ space: 14 }) {
+        Text(this.javaScriptDialogKind === 'alert' ? '提示' :
+          this.javaScriptDialogKind === 'beforeunload' ? '确认离开页面' :
+          this.javaScriptDialogKind === 'prompt' ? '输入' : '确认')
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#20252d');
+        if (this.javaScriptDialogMessage.length > 0) {
+          Text(this.javaScriptDialogMessage)
+            .fontSize(14)
+            .fontColor('#3c424c')
+            .maxLines(8)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        if (this.javaScriptDialogKind === 'prompt') {
+          TextInput({ text: this.javaScriptDialogInputValue, placeholder: this.javaScriptDialogDefaultValue })
+            .width('100%')
+            .height(40)
+            .onChange((value: string) => this.javaScriptDialogInputValue = value);
+        }
+        Row({ space: 10 }) {
+          Button('取消')
+            .height(36)
+            .onClick(() => this.resolveJavaScriptDialog(false));
+          Button(this.javaScriptDialogKind === 'alert' ? '确定' : '确定')
+            .height(36)
+            .fontColor('#ffffff')
+            .backgroundColor('#1976d2')
+            .onClick(() => this.resolveJavaScriptDialog(true));
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End);
+      }
+      .width(360)
+      .constraintSize({ maxWidth: '88%' })
+      .padding(24)
+      .backgroundColor('#ffffff')
+      .borderRadius(10)
+      .onClick(() => {});
+    }
+    .width('100%')
+    .height('100%');
   }
 
   build() {
