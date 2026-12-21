@@ -5,7 +5,7 @@
   "production": {
     "removedSysCaps": [
       "SystemCapability.Multimedia.Media.AVTranscoder",
-      "SystemCapability.Communication.Bluetooth.Core",
+      "SystemCapability.Communication.Bluetooth.Core", 
       "SystemCapability.HiviewDFX.HiDumper",
       "SystemCapability.ArkUi.Graphics3D",
       "SystemCapability.DistributedHardware.DeviceManager",

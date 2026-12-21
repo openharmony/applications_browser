@@ -1,5 +1,9 @@
 {
   "src": [
-    "pages/Index"
+    "pages/Index",
+    "pages/IncognitoWindow",
+    "pages/NormalWindow",
+    "pages/PopupWindow",
+    "pages/ClearDataWindow"
   ]
 }
