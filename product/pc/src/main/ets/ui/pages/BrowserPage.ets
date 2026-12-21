@@ -4261,86 +4261,802 @@ export struct BrowserPage {
     this.applyPageFindHighlights();
   }
 
-  private clearPageFindHighlights(): void { throw new Error('Pending patch implementation'); }
+  private clearPageFindHighlights(): void {
+    const controller = this.getActiveController();
+    if (!controller || this.showHome) {
+      return;
+    }
+
+    try {
+      controller.clearMatches();
+    } catch (_) {
+    }
+  }
 
   @Builder
   private FindPanel() {
-    Column() {}
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Text('页内查找')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#111827');
+
+        Blank();
+
+        Button('关闭')
+          .height(28)
+          .fontSize(12)
+          .backgroundColor('#f3f4f6')
+          .fontColor('#4b5563')
+          .borderRadius(14)
+          .onClick(() => this.closeFindPanel());
+      }
+      .width('100%');
+
+      TextInput({ text: this.findText, placeholder: '输入页面内关键词' })
+        .width('100%')
+        .height(38)
+        .fontSize(13)
+        .backgroundColor('#f8fafc')
+        .borderRadius(10)
+        .border({ width: 1, color: '#e5e7eb' })
+        .onChange((value: string) => this.updateFindText(value));
+
+      Row({ space: 10 }) {
+        Text(this.getFindCountText())
+          .fontSize(12)
+          .fontColor('#6b7280');
+
+        Blank();
+
+        Button('上一项')
+          .height(30)
+          .fontSize(12)
+          .backgroundColor('#ffffff')
+          .fontColor(this.findMatchCount > 0 ? '#374151' : '#c7cdd8')
+          .borderRadius(15)
+          .border({ width: 1, color: '#e5e7eb' })
+          .enabled(this.findMatchCount > 0)
+          .onClick(() => this.focusPrevFindResult());
+
+        Button('下一项')
+          .height(30)
+          .fontSize(12)
+          .backgroundColor('#ffffff')
+          .fontColor(this.findMatchCount > 0 ? '#374151' : '#c7cdd8')
+          .borderRadius(15)
+          .border({ width: 1, color: '#e5e7eb' })
+          .enabled(this.findMatchCount > 0)
+          .onClick(() => this.focusNextFindResult());
+      }
+      .width('100%');
+
+      Text(
+        '会高亮当前页面中的匹配文本，并自动滚动到第一个结果；' +
+        '当前计数为轻量实现。'
+      )
+        .fontSize(12)
+        .fontColor('#6b7280');
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width(this.getFindPanelWidth())
+    .padding(14)
+    .backgroundColor('#ffffff')
+    .borderRadius(14)
+    .border({ width: 1, color: '#dbe3f0' });
   }
 
-  private showOperationToast(message: string): void { throw new Error('Pending patch implementation'); }
+  private showOperationToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (_) {
+    }
+  }
 
-  private stopActiveLoading(): void { throw new Error('Pending patch implementation'); }
+  private stopActiveLoading(): void {
+    if (this.showHome) {
+      return;
+    }
+    const activeTabId = this.viewModel.getActiveTabId();
+    const controller = this.getActiveController();
+    if (!activeTabId || !controller) {
+      return;
+    }
+    const activeTab = this.findTab(activeTabId);
+    if (!activeTab?.isLoading) {
+      return;
+    }
+    try {
+      controller.stop();
+    } catch (_) {
+    }
+    const runtimeState = this.getTabWebRuntimeState(activeTabId);
+    stopWebNavigation(runtimeState.navigationLifecycle);
+    runtimeState.pendingUrl = '';
+    runtimeState.requestedUrl = '';
+    runtimeState.updatedAt = Date.now();
+    this.applyViewState(this.viewModel.updateTabLoadStopped(activeTabId), false);
+  }
 
-  private toggleFullScreen(): void { throw new Error('Pending patch implementation'); }
+  private toggleFullScreen(): void {
+    const nextValue = !this.isFullScreen;
+    this.closeTransientOverlays();
+    this.windowManager.setFullScreen(this.getUIContext(), nextValue)
+      .then(() => {
+        this.isFullScreen = nextValue;
+      })
+      .catch(() => this.showOperationToast('无法切换全屏模式'));
+  }
 
-  private openClearBrowsingData(): void { throw new Error('Pending patch implementation'); }
+  private openClearBrowsingData(): void {
+    this.settingsSectionId = 'clear-data';
+    this.navigateToRoute(AppRouter.settings);
+  }
 
-  private getActivePageTitle(fallback: string): string { throw new Error('Pending patch implementation'); }
+  private getActivePageTitle(fallback: string): string {
+    const activeTab = this.viewState.tabs.find((tab: Tab): boolean => {
+      return String(tab.id) === this.viewState.activeTabId;
+    });
+    const title = activeTab?.title.trim() ?? '';
+    return title || fallback;
+  }
 
-  private sanitizeFileName(value: string, fallback: string): string { throw new Error('Pending patch implementation'); }
+  private sanitizeFileName(value: string, fallback: string): string {
+    const sanitized = value.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\.+$/g, '');
+    return (sanitized || fallback).slice(0, 80);
+  }
 
-  private printCurrentPage(): void { throw new Error('Pending patch implementation'); }
+  private printCurrentPage(): void {
+    const controller = this.getActiveController();
+    if (!controller || this.showHome) {
+      this.showOperationToast('当前页面无法打印');
+      return;
+    }
+    if (!canIUse('SystemCapability.Print.PrintFramework')) {
+      this.showOperationToast('当前设备不支持网页打印');
+      return;
+    }
+    try {
+      const jobName = this.sanitizeFileName(this.getActivePageTitle('网页'), '网页');
+      const adapter = controller.createWebPrintDocumentAdapter(jobName);
+      const attributes: print.PrintAttributes = {};
+      print.print(jobName, adapter, attributes, this.getUIContext().getHostContext())
+        .catch(() => this.showOperationToast('无法打开打印服务'));
+    } catch (_) {
+      this.showOperationToast('当前设备不支持网页打印');
+    }
+  }
 
-  private saveCurrentPage(): void { throw new Error('Pending patch implementation'); }
+  private saveCurrentPage(): void {
+    const controller = this.getActiveController();
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!controller || this.showHome) {
+      this.showOperationToast('当前页面无法保存');
+      return;
+    }
+    const fileName = `${this.sanitizeFileName(this.getActivePageTitle('网页'), '网页')}.mht`;
+    const baseName = `${context.cacheDir}/saved_page_${Date.now()}`;
+    controller.storeWebArchive(baseName, true)
+      .then((archivePath: string) => this.choosePageArchiveDestination(context, archivePath, fileName))
+      .then(() => this.showOperationToast('网页已保存'))
+      .catch(() => this.showOperationToast('未能保存网页'));
+  }
 
   private async choosePageArchiveDestination(
     context: common.UIAbilityContext,
     archivePath: string,
     fileName: string,
-  ): Promise<void> { throw new Error('Pending patch implementation'); }
+  ): Promise<void> {
+    try {
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = [fileName];
+      options.fileSuffixChoices = ['网页归档|.mht'];
+      const uris = await new picker.DocumentViewPicker(context).save(options);
+      if (!uris || uris.length === 0) {
+        throw new Error('未选择保存位置');
+      }
+      try {
+        await fs.copyFile(archivePath, uris[0]);
+      } catch (error) {
+        const copyError = error as Error;
+        throw new Error(copyError.message || '复制网页归档失败');
+      }
+    } finally {
+      try {
+        await fs.unlink(archivePath);
+      } catch (_) {
+      }
+    }
+  }
 
-  private viewCurrentPageSource(): void { throw new Error('Pending patch implementation'); }
+  private viewCurrentPageSource(): void {
+    const controller = this.getActiveController();
+    if (!controller || this.showHome) {
+      this.showOperationToast('当前页面没有可查看的源码');
+      return;
+    }
+    const pageUrl = this.viewState.currentUrl;
+    controller.runJavaScript('document.documentElement ? document.documentElement.outerHTML : ""')
+      .then((source: string) => {
+        const sourceDocument = this.buildSourceViewerDocument(pageUrl, source);
+        const historyUrl = `view-source:${pageUrl}`;
+        const nextState = this.viewModel.newTabWithUrl(historyUrl);
+        this.pendingSourceViewerByTabId.set(nextState.activeTabId, {
+          document: sourceDocument,
+          baseUrl: pageUrl,
+          historyUrl: historyUrl,
+        });
+        this.applyViewState(nextState, false);
+      })
+      .catch(() => this.showOperationToast('无法读取当前页面源码'));
+  }
 
-  private buildSourceViewerDocument(pageUrl: string, source: string): string { throw new Error('Pending patch implementation'); }
+  private buildSourceViewerDocument(pageUrl: string, source: string): string {
+    const escapedSource = source
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const escapedTitle = pageUrl
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    return `<!doctype html><html><head><meta charset="utf-8"><title>view-source:${escapedTitle}</title>` +
+      '<style>body{margin:0;padding:16px;background:#fff;color:#202124;' +
+      'font:13px/1.55 monospace;white-space:pre-wrap;word-break:break-word}</style>' +
+      `</head><body>${escapedSource}</body></html>`;
+  }
 
-  private openLocalFile(): void { throw new Error('Pending patch implementation'); }
+  private openLocalFile(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const options = new picker.DocumentSelectOptions();
+    options.maxSelectNumber = 1;
+    options.fileSuffixFilters = ['所有文件|.*'];
+    new picker.DocumentViewPicker(context).select(options)
+      .then((uris: string[]) => {
+        if (uris && uris.length > 0) {
+          this.applyViewState(this.viewModel.newTabWithUrl(uris[0]), true);
+        }
+      })
+      .catch(() => {
+      });
+  }
 
-  private applyShortcutAction(action: BrowserShortcutAction): void { throw new Error('Pending patch implementation'); }
+  private applyShortcutAction(action: BrowserShortcutAction): void {
+    if (action.command === 'new_tab') {
+      this.handleNewTab();
+      return;
+    }
+
+    if (action.command === 'new_window') {
+      this.handleNewWindow();
+      return;
+    }
+
+    // 暂时预留，后期完善：无痕窗口快捷键命令当前不会由 ShortcutManager 产生。
+
+    if (action.command === 'close_tab') {
+      const activeTabId = this.viewModel.getActiveTabId();
+      if (activeTabId) {
+        this.handleTabClose(activeTabId);
+      }
+      return;
+    }
+
+    if (action.command === 'close_window') {
+      this.onCloseWindow();
+      return;
+    }
+
+    if (action.command === 'restore_tab') {
+      this.handleRestoreClosedTab();
+      return;
+    }
+
+    if (action.command === 'open_find_in_page') {
+      this.openFindPanel();
+      return;
+    }
+
+    if (action.command === 'find_next' || action.command === 'find_previous') {
+      this.openFindDirection(action.command === 'find_next');
+      return;
+    }
+
+    if (action.command === 'stop_loading') {
+      this.stopActiveLoading();
+      return;
+    }
+
+    if (action.command === 'toggle_fullscreen') {
+      this.toggleFullScreen();
+      return;
+    }
+
+    if (action.command === 'open_clear_browsing_data') {
+      this.openClearBrowsingData();
+      return;
+    }
+
+    if (action.command === 'print_page') {
+      this.printCurrentPage();
+      return;
+    }
+
+    if (action.command === 'save_page') {
+      this.saveCurrentPage();
+      return;
+    }
+
+    if (action.command === 'view_source') {
+      this.viewCurrentPageSource();
+      return;
+    }
+
+    if (action.command === 'open_file') {
+      this.openLocalFile();
+      return;
+    }
+
+    if (action.command === 'open_tab_search') {
+      this.openTabSearch();
+      return;
+    }
+
+    if (action.command === 'focus_address_bar') {
+      this.focusAddressBar();
+      return;
+    }
+
+    if (action.command === 'reload_tab' || action.command === 'reload_tab_ignore_cache') {
+      this.closeTransientOverlays();
+      this.reload(action.command === 'reload_tab_ignore_cache');
+      return;
+    }
+
+    if (action.command === 'go_back') {
+      this.handleBack();
+      return;
+    }
+
+    if (action.command === 'go_forward') {
+      this.handleForward();
+      return;
+    }
+
+    if (action.command === 'go_home') {
+      this.handleHome();
+      return;
+    }
+
+    if (action.command === 'zoom_in') {
+      this.adjustPageZoom(10);
+      return;
+    }
+
+    if (action.command === 'zoom_out') {
+      this.adjustPageZoom(-10);
+      return;
+    }
+
+    if (action.command === 'zoom_reset') {
+      this.resetPageZoom();
+      return;
+    }
+
+    if (action.command === 'toggle_bookmark') {
+      this.handleToggleCurrentPageBookmark();
+      return;
+    }
+
+    if (action.command === 'toggle_bookmark_bar') {
+      this.toggleBookmarkBar();
+      return;
+    }
+
+    if (action.command === 'open_bookmarks') {
+      this.openBookmarksManager();
+      return;
+    }
+
+    if (action.command === 'open_history') {
+      this.openHistoryManager();
+      return;
+    }
+
+    if (action.command === 'open_downloads') {
+      this.openDownloadsManager();
+      return;
+    }
+
+    if ((action.command === 'next_tab' || action.command === 'prev_tab' || action.command === 'select_tab') &&
+      action.targetTabId) {
+      this.handleTabSelect(action.targetTabId);
+    }
+  }
 
   private applyViewState(
     state: BrowserPageViewState,
     loadWeb: boolean,
     refreshNavigationState: boolean = true,
     persistSession: boolean = true,
-  ): void { throw new Error('Pending patch implementation'); }
+  ): void {
+    const nextPrivateTabCount = this.countPrivateTabs(state.tabs);
+    const navigationChanged = this.navCanGoBack !== state.canGoBack ||
+      this.navCanGoForward !== state.canGoForward ||
+      this.viewState.activeTabId !== state.activeTabId;
+    if (navigationChanged) {
+      hilog.info(FAVICON_LOG_DOMAIN, FAVICON_LOG_TAG,
+        'NAV_UI_STATE tab=%{public}s back=%{public}s forward=%{public}s ' +
+        'loadState=%{public}s loading=%{public}s url=%{public}s loadWeb=%{public}s refresh=%{public}s',
+        state.activeTabId, String(state.canGoBack), String(state.canGoForward),
+        state.tabs.find((item: Tab) => String(item.id) === state.activeTabId)?.loadState ?? 'none',
+        String(state.tabs.find((item: Tab) => String(item.id) === state.activeTabId)?.isLoading ?? false),
+        state.currentUrl, String(loadWeb), String(refreshNavigationState));
+    }
+    hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+      'NAV_UI_SNAPSHOT tab=%{public}s back=%{public}s forward=%{public}s ' +
+      'url=%{public}s loadState=%{public}s loading=%{public}s changed=%{public}s',
+      state.activeTabId, String(state.canGoBack), String(state.canGoForward), state.currentUrl,
+      state.tabs.find((item: Tab) => String(item.id) === state.activeTabId)?.loadState ?? 'none',
+      String(state.tabs.find((item: Tab) => String(item.id) === state.activeTabId)?.isLoading ?? false),
+      String(navigationChanged));
 
-  private loadTabUrl(tabId: TabId, url: string, force: boolean = false): void { throw new Error('Pending patch implementation'); }
+    if (this.viewState.activeTabId !== state.activeTabId || state.showHome) {
+      this.findText = '';
+      this.showFindPanel = false;
+      this.findMatchCount = 0;
+      this.findActiveIndex = 0;
+      this.currentPageScalePercent = 100;
+    }
 
-  private performTabUrlLoad(tabId: TabId, url: string, reuseCurrentRequest: boolean): void { throw new Error('Pending patch implementation'); }
+    this.viewState = state;
+    // 编辑期间禁止外部状态回写地址栏：后台事件（onPageEnd/onPageBegin 等）会经
+    // updateTabLoadState 清掉 tab.pendingUrl（编辑草稿），无守卫回写会把用户正在
+    // 输入/粘贴的内容整体回滚成旧 URL，表现为“粘贴不生效”（非必现竞态）。
+    if (!this.isAddressEditing) {
+      this.addressText = state.addressText;
+    }
+    this.showHome = state.showHome;
+    this.webSrc = state.showHome ? 'about:blank' : state.currentUrl;
+    this.navCanGoBack = state.canGoBack;
+    this.navCanGoForward = state.canGoForward;
+    this.syncCurrentBookmarkState(state.currentUrl);
+    if (state.showHome && state.activeTabId) {
+      this.clearTabBrowserWebError(state.activeTabId);
+    }
+    this.syncPrivateSessionOwner(nextPrivateTabCount);
 
-  private flushPendingTabLoad(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+    if (!state.showHome) {
+      this.ensureActiveRuntime();
+      this.applyPageZoom();
+      if (refreshNavigationState) {
+        this.scheduleActiveNavigationStateRefresh();
+      }
+    }
 
-  private handleTabControllerAttached(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+    if (persistSession) {
+      this.persistSession();
+    }
 
-  private attachTabDownloadDelegate(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+    if (!loadWeb || state.showHome || !state.currentUrl) {
+      return;
+    }
+
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (!activeTabId) {
+      return;
+    }
+
+    this.loadTabUrl(activeTabId, state.currentUrl);
+  }
+
+  private loadTabUrl(tabId: TabId, url: string, force: boolean = false): void {
+    if (!url || url === 'about:blank') {
+      return;
+    }
+
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    if (!runtimeState.controllerAttached) {
+      if (runtimeState.requestedUrl !== url) {
+        this.clearTabBrowserWebError(tabId);
+        this.markTabLoadRequested(tabId, url);
+      }
+      runtimeState.pendingUrl = url;
+      runtimeState.updatedAt = Date.now();
+      return;
+    }
+
+    if (!force && this.shouldSkipTabUrlLoad(tabId, url)) {
+      return;
+    }
+
+    const isQueuedRequest = force && runtimeState.pendingUrl === url && runtimeState.requestedUrl === url;
+    this.performTabUrlLoad(tabId, url, isQueuedRequest);
+  }
+
+  private performTabUrlLoad(tabId: TabId, url: string, reuseCurrentRequest: boolean): void {
+    const runtime = this.webViewManager.get(tabId);
+    if (!runtime) {
+      return;
+    }
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    runtimeState.pendingUrl = '';
+    this.clearTabBrowserWebError(tabId);
+    if (!reuseCurrentRequest) {
+      this.markTabLoadRequested(tabId, url);
+    }
+    try {
+      const headers = this.webSettingsAdapter.buildInitialRequestHeaders();
+      if (headers.length > 0) {
+        runtime.controller.loadUrl(url, headers);
+      } else {
+        runtime.controller.loadUrl(url);
+      }
+    } catch (_) {
+      this.invalidateTabFavicon(tabId);
+      this.markTabLoadFailed(tabId, url);
+      this.setTabBrowserWebError(createBrowserWebError({
+        tabId: String(tabId),
+        kind: 'network',
+        url,
+        errorCode: 'LOAD_URL_FAILED',
+      }));
+    }
+  }
+
+  private flushPendingTabLoad(tabId: TabId): void {
+    const tab = this.findTab(tabId);
+    const runtimeState = this.getTabWebRuntimeState(tabId);
+    const pendingUrl = runtimeState.pendingUrl;
+    if (!tab || tab.loadState === 'home' || pendingUrl.length === 0 || !this.webViewManager.get(tabId)) {
+      return;
+    }
+    this.performTabUrlLoad(tabId, pendingUrl, runtimeState.requestedUrl === pendingUrl);
+  }
+
+  private handleTabControllerAttached(tabId: TabId, runtime: WebRuntime): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    this.syncTabRuntimeRevision(tabId, runtime);
+    const tab = this.findTab(tabId);
+    if (!tab) {
+      return;
+    }
+    this.attachTabDownloadDelegate(tabId, runtime);
+    this.uaManager.apply(runtime.controller, this.selectedUaMode);
+    this.markTabControllerAttached(tabId);
+    const pendingSource = this.pendingSourceViewerByTabId.get(String(tabId));
+    if (pendingSource) {
+      this.pendingSourceViewerByTabId.delete(String(tabId));
+      this.markTabLoadRequested(tabId, pendingSource.historyUrl);
+      try {
+        runtime.controller.loadData(
+          pendingSource.document,
+          'text/html',
+          'UTF-8',
+          pendingSource.baseUrl,
+          pendingSource.historyUrl,
+        );
+      } catch (_) {
+        this.invalidateTabFavicon(tabId);
+        this.markTabLoadFailed(tabId, pendingSource.historyUrl);
+        this.applyViewState(
+          this.viewModel.updateTabLoadFailed(tabId, pendingSource.historyUrl, pendingSource.historyUrl),
+          false,
+        );
+      }
+      return;
+    }
+    const pendingUrl = this.getTabWebRuntimeState(tabId).pendingUrl;
+    if (pendingUrl.length > 0) {
+      this.flushPendingTabLoad(tabId);
+    } else {
+      this.loadTabUrl(tabId, tab.url);
+    }
+    if (this.isActiveTabId(tabId)) {
+      this.scheduleActiveNavigationStateRefresh();
+    }
+  }
+
+  private attachTabDownloadDelegate(tabId: TabId, runtime: WebRuntime): void {
+    if (!runtime.downloadDelegate) {
+      runtime.downloadDelegate = this.downloadManager.createArkWebDownloadDelegate(
+        (item: webview.WebDownloadItem) => {
+          void this.handleArkWebDownload(tabId, runtime, item);
+        });
+    }
+    try {
+      runtime.controller.setDownloadDelegate(runtime.downloadDelegate);
+      hilog.info(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+        'ARKWEB_DELEGATE_ATTACHED tab=%{public}s runtime=%{public}d', String(tabId), runtime.revision);
+    } catch (error) {
+      hilog.error(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+        'ARKWEB_DELEGATE_ATTACH_FAILED tab=%{public}s error=%{public}s', String(tabId), String(error));
+    }
+  }
 
   private async handleArkWebDownload(tabId: TabId, runtime: WebRuntime,
-    item: webview.WebDownloadItem): Promise<void> { throw new Error('Pending patch implementation'); }
+    item: webview.WebDownloadItem): Promise<void> {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      try {
+        item.cancel();
+      } catch (_) {
+      }
+      return;
+    }
+    const tab = this.findTab(tabId);
+    if (!tab) {
+      try {
+        item.cancel();
+      } catch (_) {
+      }
+      return;
+    }
+    try {
+      const hostContext = this.getUIContext().getHostContext();
+      if (!hostContext) {
+        item.cancel();
+        return;
+      }
+      const fileName = item.getSuggestedFileName() || 'download';
+      const fileUri = await this.downloadSettingsService.chooseDownloadFile(
+        hostContext, fileName, item.getMimeType());
+      if (fileUri.trim().length === 0) {
+        item.cancel();
+        return;
+      }
+      this.downloadManager.startArkWebDownload(item, {
+        sourceUrl: item.getUrl(),
+        suggestedFileName: fileName,
+        mimeType: item.getMimeType(),
+        pageUrl: tab.url,
+        pageTitle: tab.title,
+        userAgent: this.uaManager.getUserAgent(this.selectedUaMode),
+        contentLength: item.getTotalBytes(),
+        isPrivate: tab.isPrivate,
+        downloadFileUri: fileUri,
+      }, hostContext);
+    } catch (error) {
+      hilog.error(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+        'ARKWEB_BEFORE_DOWNLOAD_FAILED tab=%{public}s error=%{public}s', String(tabId), String(error));
+      try {
+        item.cancel();
+      } catch (_) {
+      }
+    }
+  }
 
-  private handleTabWebDisappear(tabId: TabId, runtime: WebRuntime): void { throw new Error('Pending patch implementation'); }
+  private handleTabWebDisappear(tabId: TabId, runtime: WebRuntime): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return;
+    }
+    this.cancelPendingNativeNavigation(tabId, 'runtime_disappeared');
+    this.navigationStateSettlingUntilByTabId.delete(String(tabId));
+    const state = this.syncTabRuntimeRevision(tabId, runtime);
+    state.controllerAttached = false;
+    state.pendingUrl = '';
+    state.requestedUrl = '';
+    state.updatedAt = Date.now();
+  }
 
-  private shouldSkipTabUrlLoad(tabId: TabId, url: string): boolean { throw new Error('Pending patch implementation'); }
+  private shouldSkipTabUrlLoad(tabId: TabId, url: string): boolean {
+    return this.getTabWebRuntimeState(tabId).requestedUrl === url;
+  }
 
-  private markTabControllerAttached(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private markTabControllerAttached(tabId: TabId): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    if (!state.controllerAttached && state.pendingUrl.length === 0) {
+      state.requestedUrl = '';
+    }
+    state.controllerAttached = true;
+    state.lastError = '';
+    state.updatedAt = Date.now();
+  }
 
-  private markTabLoadRequested(tabId: TabId, url: string): void { throw new Error('Pending patch implementation'); }
+  private markTabLoadRequested(tabId: TabId, url: string): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    const navigationRevision = this.beginTabNavigationRevision(tabId, url);
+    startWebNavigation(state.navigationLifecycle, url);
+    this.beginFaviconGeneration(tabId, url);
+    this.clearRuntimeTabFavicon(tabId);
+    state.requestedUrl = url;
+    state.lastError = '';
+    state.updatedAt = Date.now();
+    this.traceNavigationState('NAVIGATION_REVISION_BEGIN', tabId, null,
+      `runtimeRevision=${state.runtimeRevision} navigationRevision=${navigationRevision} expectedUrl=${url}`);
+  }
 
-  private markTabLoadCommitted(tabId: TabId, url: string): void { throw new Error('Pending patch implementation'); }
+  private markTabLoadCommitted(tabId: TabId, url: string): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    const navigationRevision = this.adoptTabNavigationRevision(tabId, url);
+    state.requestedUrl = url;
+    state.committedUrl = url;
+    state.lastError = '';
+    state.updatedAt = Date.now();
+    this.traceNavigationState('NAVIGATION_REVISION_COMMIT', tabId, null,
+      `runtimeRevision=${state.runtimeRevision} navigationRevision=${navigationRevision} ` +
+      `committedHost=${this.describeNavigationUrl(url)}`
+    );
+  }
 
-  private markTabLoadCompleted(tabId: TabId, url: string): void { throw new Error('Pending patch implementation'); }
+  private markTabLoadCompleted(tabId: TabId, url: string): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    const navigationRevision = this.adoptTabNavigationRevision(tabId, url);
+    completeWebNavigation(state.navigationLifecycle);
+    state.pendingUrl = '';
+    state.requestedUrl = url;
+    state.committedUrl = url;
+    state.loadedUrl = url;
+    state.lastError = '';
+    state.updatedAt = Date.now();
+    this.traceNavigationState('NAVIGATION_REVISION_COMPLETE', tabId, null,
+      `runtimeRevision=${state.runtimeRevision} navigationRevision=${navigationRevision} loadedUrl=${url}`);
+  }
 
-  private markTabLoadFailed(tabId: TabId, url: string): void { throw new Error('Pending patch implementation'); }
+  private markTabLoadFailed(tabId: TabId, url: string): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    this.cancelPendingNativeNavigation(tabId, 'navigation_failed');
+    const navigationRevision = this.adoptTabNavigationRevision(tabId, url);
+    failWebNavigation(state.navigationLifecycle);
+    state.pendingUrl = '';
+    state.requestedUrl = '';
+    state.lastError = url;
+    state.updatedAt = Date.now();
+    this.traceNavigationState('NAVIGATION_REVISION_FAILED', tabId, null,
+      `runtimeRevision=${state.runtimeRevision} navigationRevision=${navigationRevision} failedUrl=${url}`);
+  }
 
-  private beginTabControllerNavigation(tabId: TabId, expectedUrl: string = ''): void { throw new Error('Pending patch implementation'); }
+  private beginTabControllerNavigation(tabId: TabId, expectedUrl: string = ''): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    const navigationRevision = this.beginTabNavigationRevision(tabId, expectedUrl);
+    startWebNavigation(state.navigationLifecycle);
+    this.beginFaviconGeneration(tabId);
+    this.clearRuntimeTabFavicon(tabId);
+    state.requestedUrl = '';
+    state.lastError = '';
+    state.updatedAt = Date.now();
+    this.traceNavigationState('NAVIGATION_REVISION_CONTROLLER_BEGIN', tabId, null,
+      `runtimeRevision=${state.runtimeRevision} navigationRevision=${navigationRevision} ` +
+      `expectedUrl=${expectedUrl || 'none'}`);
+  }
 
-  private enterTabHome(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private enterTabHome(tabId: TabId): void {
+    const state = this.getTabWebRuntimeState(tabId);
+    enterWebNavigationHome(state.navigationLifecycle);
+    state.pendingUrl = '';
+    state.requestedUrl = '';
+    state.committedUrl = '';
+    state.loadedUrl = '';
+    state.lastError = '';
+    state.updatedAt = Date.now();
+    const runtime = this.webViewManager.get(tabId);
+    if (!runtime) {
+      return;
+    }
+    try {
+      runtime.controller.loadUrl('about:blank');
+    } catch (_) {
+    }
+  }
 
-  private clearRequestedUrlsForAllTabs(): void { throw new Error('Pending patch implementation'); }
+  private clearRequestedUrlsForAllTabs(): void {
+    this.webRuntimeStateByTabId.forEach((state: TabWebRuntimeState) => {
+      state.pendingUrl = '';
+      state.requestedUrl = '';
+      state.updatedAt = Date.now();
+    });
+  }
 
-  private clearTabWebRuntimeState(tabId: TabId): void { throw new Error('Pending patch implementation'); }
+  private clearTabWebRuntimeState(tabId: TabId): void {
+    this.webRuntimeStateByTabId.delete(String(tabId));
+    this.pendingSourceViewerByTabId.delete(String(tabId));
+  }
 
-  private currentRuntimeRevision(tabId: TabId): number { throw new Error('Pending patch implementation'); }
+  private currentRuntimeRevision(tabId: TabId): number {
+    return this.webViewManager.get(tabId)?.revision ?? 0;
+  }
 
   /**
    * Adopt the currently bound WebView runtime and invalidate state left by a
@@ -4348,109 +5064,747 @@ export struct BrowserPage {
    * object identity check, while the revision is also logged and checked by
    * delayed work such as title/favicon capture.
    */
-  private syncTabRuntimeRevision(tabId: TabId, runtime?: WebRuntime): TabWebRuntimeState { throw new Error('Pending patch implementation'); }
+  private syncTabRuntimeRevision(tabId: TabId, runtime?: WebRuntime): TabWebRuntimeState {
+    const state = this.getTabWebRuntimeState(tabId);
+    const revision = runtime?.revision ?? this.currentRuntimeRevision(tabId);
+    if (revision > 0 && state.runtimeRevision !== revision) {
+      const previousRevision = state.runtimeRevision;
+      state.runtimeRevision = revision;
+      state.navigationRevision += 1;
+      state.navigationUrl = '';
+      // A zero revision means the tab state was created before ArkUI attached
+      // its first WebView. Preserve a queued URL in that case; only a real
+      // runtime replacement invalidates the previous document state.
+      if (previousRevision > 0) {
+        state.pendingUrl = '';
+        state.requestedUrl = '';
+        state.committedUrl = '';
+        state.loadedUrl = '';
+        state.lastError = '';
+      }
+      state.controllerAttached = false;
+      if (previousRevision > 0) {
+        state.navigationLifecycle = createWebNavigationLifecycleState();
+      }
+      state.updatedAt = Date.now();
+      this.traceNavigationState('RUNTIME_REVISION_SYNC', tabId, null,
+        `previousRuntimeRevision=${previousRevision} runtimeRevision=${revision} ` +
+        'navigationRevisionReset=true');
+    }
+    return state;
+  }
 
-  private getTabNavigationRevision(tabId: TabId): number { throw new Error('Pending patch implementation'); }
+  private getTabNavigationRevision(tabId: TabId): number {
+    return this.getTabWebRuntimeState(tabId).navigationRevision;
+  }
 
   private isCurrentTabNavigation(tabId: TabId, runtime: WebRuntime, navigationRevision: number,
-    url: string = ''): boolean { throw new Error('Pending patch implementation'); }
+    url: string = ''): boolean {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      return false;
+    }
+    const state = this.syncTabRuntimeRevision(tabId, runtime);
+    if (state.runtimeRevision !== runtime.revision || state.navigationRevision !== navigationRevision) {
+      return false;
+    }
+    return url.length === 0 || state.navigationUrl.length === 0 || isSameHttpDocumentUrl(state.navigationUrl, url);
+  }
 
-  private beginTabNavigationRevision(tabId: TabId, expectedUrl: string = ''): number { throw new Error('Pending patch implementation'); }
+  private beginTabNavigationRevision(tabId: TabId, expectedUrl: string = ''): number {
+    const state = this.syncTabRuntimeRevision(tabId);
+    state.navigationRevision += 1;
+    state.navigationUrl = expectedUrl.trim();
+    state.updatedAt = Date.now();
+    return state.navigationRevision;
+  }
 
-  private adoptTabNavigationRevision(tabId: TabId, url: string): number { throw new Error('Pending patch implementation'); }
+  private adoptTabNavigationRevision(tabId: TabId, url: string): number {
+    const state = this.syncTabRuntimeRevision(tabId);
+    const normalizedUrl = url.trim();
+    if (state.navigationRevision <= 0 ||
+      (state.navigationUrl.length > 0 && !isSameHttpDocumentUrl(state.navigationUrl, normalizedUrl))) {
+      state.navigationRevision += 1;
+    }
+    state.navigationUrl = normalizedUrl;
+    state.updatedAt = Date.now();
+    return state.navigationRevision;
+  }
 
-  private getTabWebRuntimeState(tabId: TabId): TabWebRuntimeState { throw new Error('Pending patch implementation'); }
+  private getTabWebRuntimeState(tabId: TabId): TabWebRuntimeState {
+    const key = String(tabId);
+    const existing = this.webRuntimeStateByTabId.get(key);
+    if (existing) {
+      return existing;
+    }
+    const state: TabWebRuntimeState = {
+      runtimeRevision: this.currentRuntimeRevision(tabId),
+      navigationRevision: 0,
+      navigationUrl: '',
+      controllerAttached: false,
+      pendingUrl: '',
+      requestedUrl: '',
+      committedUrl: '',
+      loadedUrl: '',
+      lastError: '',
+      navigationLifecycle: createWebNavigationLifecycleState(),
+      updatedAt: Date.now(),
+    };
+    this.webRuntimeStateByTabId.set(key, state);
+    return state;
+  }
 
-  private ensureActiveRuntime(): WebRuntime | null { throw new Error('Pending patch implementation'); }
+  private ensureActiveRuntime(): WebRuntime | null {
+    const activeTabId = this.viewModel.getActiveTabId();
+    if (!activeTabId) {
+      return null;
+    }
+    return this.webViewManager.getOrCreate(
+      activeTabId,
+      this.getRuntimeProtectionIds(activeTabId),
+    );
+  }
 
-  private ensureRuntimeForTab(tabId: TabId): WebRuntime { throw new Error('Pending patch implementation'); }
+  private ensureRuntimeForTab(tabId: TabId): WebRuntime {
+    return this.webViewManager.getOrCreate(
+      tabId,
+      this.getRuntimeProtectionIds(tabId),
+    );
+  }
 
-  private getRuntimeProtectionIds(preferredTabId?: TabId): string[] { throw new Error('Pending patch implementation'); }
+  private getRuntimeProtectionIds(preferredTabId?: TabId): string[] {
+    const protectedIds: string[] = [];
+    const add = (tabId: TabId | string | null): void => {
+      if (tabId === null) {
+        return;
+      }
+      const key = String(tabId);
+      if (protectedIds.indexOf(key) < 0) {
+        protectedIds.push(key);
+      }
+    };
 
-  private updateWebContentLayout(width: number, height: number): void { throw new Error('Pending patch implementation'); }
+    add(preferredTabId ?? this.viewModel.getActiveTabId());
+    this.viewState.tabs.forEach((tab: Tab) => {
+      if (tab.isLoading || tab.audible) {
+        add(tab.id);
+      }
+    });
+    if (this.pendingJavaScriptDialog) {
+      add(this.pendingJavaScriptDialog.tabId);
+    }
+    if (this.showPermissionDialog) {
+      add(this.permissionRequest.metadata?.tabId ?? null);
+    }
+    return protectedIds;
+  }
 
-  private readContextMenuString(reader: () => string): string { throw new Error('Pending patch implementation'); }
+  private updateWebContentLayout(width: number, height: number): void {
+    if (width > 0) {
+      this.webContentWidth = width;
+    }
+    if (height > 0) {
+      this.webContentHeight = height;
+    }
+    if (this.showContextMenu) {
+      this.repositionContextMenu();
+    }
+  }
 
-  private readContextMenuBoolean(reader: () => boolean): boolean { throw new Error('Pending patch implementation'); }
+  private readContextMenuString(reader: () => string): string {
+    try {
+      const value = reader();
+      return value ? String(value).trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
 
-  private readContextMenuNumber(reader: () => number): number { throw new Error('Pending patch implementation'); }
+  private readContextMenuBoolean(reader: () => boolean): boolean {
+    try {
+      return reader();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private readContextMenuNumber(reader: () => number): number {
+    try {
+      const value = Number(reader());
+      return Number.isFinite(value) ? value : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
 
   private buildContextMenuItems(
     tabId: TabId,
     param: WebContextMenuParam,
-  ): ContextMenuResolution { throw new Error('Pending patch implementation'); }
+  ): ContextMenuResolution {
+    const linkUrl = this.readContextMenuString(() => param.getLinkUrl());
+    const sourceUrl = this.readContextMenuString(() => param.getSourceUrl());
+    const selectionText = this.readContextMenuString(() => param.getSelectionText());
+    const editable = this.readContextMenuBoolean(() => param.isEditable());
+    const editFlags = this.readContextMenuNumber(() => param.getEditStateFlags());
+    const mediaType = this.readContextMenuNumber(() => param.getMediaType());
+    const hasImage = this.readContextMenuBoolean(() => param.existsImageContents()) || mediaType === 1;
+    const items: BrowserContextMenuItem[] = [];
 
-  private repositionContextMenu(): void { throw new Error('Pending patch implementation'); }
+    if (editable) {
+      if ((editFlags & 1) !== 0) {
+        items.push({ id: 'cut', label: '剪切', leadingIcon: '✂' });
+      }
+      if ((editFlags & 2) !== 0) {
+        items.push({ id: 'copy', label: '复制', leadingIcon: '▣' });
+      }
+      if ((editFlags & 4) !== 0) {
+        items.push({ id: 'paste', label: '粘贴', leadingIcon: '▤' });
+      }
+      if ((editFlags & 8) !== 0) {
+        items.push({ id: 'select_all', label: '全选', leadingIcon: '▧' });
+      }
+    }
 
-  private resolveContextMenuPosition(rawX: number, rawY: number, itemCount: number): ContextMenuPosition { throw new Error('Pending patch implementation'); }
+    if (linkUrl.length > 0) {
+      const dividerBefore = items.length > 0;
+      items.push({ id: 'open_link_new_tab', label: '在新标签页打开链接', leadingIcon: '+', dividerBefore });
+      items.push({ id: 'open_link_current_tab', label: '在当前标签页打开链接', leadingIcon: '↗' });
+      items.push({ id: 'copy_link', label: '复制链接地址', leadingIcon: '▣' });
+    }
 
-  private getContextMenuWidth(): number { throw new Error('Pending patch implementation'); }
+    if (hasImage) {
+      const imageUrl = sourceUrl.length > 0 ? sourceUrl : linkUrl;
+      const dividerBefore = items.length > 0;
+      if (imageUrl.length > 0) {
+        items.push({ id: 'open_image', label: '打开图片', leadingIcon: '◫', dividerBefore });
+        items.push({ id: 'save_image', label: '保存图片', leadingIcon: '↓' });
+        items.push({ id: 'copy_image_url', label: '复制图片地址', leadingIcon: '▣' });
+      }
+      items.push({
+        id: 'copy_image',
+        label: '复制图片',
+        leadingIcon: '▧',
+        dividerBefore: imageUrl.length === 0 && items.length > 0
+      });
+    }
 
-  private getContextMenuMaxHeight(): number { throw new Error('Pending patch implementation'); }
+    if (selectionText.length > 0 && !editable) {
+      const dividerBefore = items.length > 0;
+      items.push({ id: 'copy', label: '复制', leadingIcon: '▣', dividerBefore });
+      items.push({ id: 'search_selection', label: '搜索选中文本', leadingIcon: '⌕' });
+    }
 
-  private clearContextMenuState(): void { throw new Error('Pending patch implementation'); }
+    if (items.length === 0) {
+      const tab = this.findTab(tabId);
+      const controller = this.webViewManager.get(tabId)?.controller;
+      let canGoBack = tab?.canGoBack ?? false;
+      let canGoForward = tab?.canGoForward ?? false;
+      if (controller) {
+        const navigation = this.readControllerNavigationState(controller);
+        // Keep an app-confirmed positive state even when the native list is
+        // temporarily missing the new entry. Native `true` remains a useful
+        // recovery hint for restored controllers.
+        canGoBack = canGoBack || navigation.canGoBack;
+        canGoForward = canGoForward || navigation.canGoForward;
+      }
+      items.push({ id: 'back', label: '后退', leadingIcon: '‹', disabled: !canGoBack });
+      items.push({ id: 'forward', label: '前进', leadingIcon: '›', disabled: !canGoForward });
+      items.push({ id: 'reload', label: '重新加载', leadingIcon: '↻', dividerBefore: true });
+      if (tab && tab.url.length > 0 && tab.url !== 'about:blank') {
+        items.push({ id: 'copy_page_address', label: '复制网页地址', leadingIcon: '▣' });
+      }
+    }
 
-  private closeContextMenu(closeKernel: boolean = true): void { throw new Error('Pending patch implementation'); }
+    return {
+      items,
+      linkUrl,
+      sourceUrl,
+      selectionText,
+    };
+  }
 
-  private executeContextMenuResult(operation: (result: WebContextMenuResult) => void): void { throw new Error('Pending patch implementation'); }
+  private repositionContextMenu(): void {
+    const position = this.resolveContextMenuPosition(
+      this.contextMenuTriggerX,
+      this.contextMenuTriggerY,
+      this.contextMenuItems.length,
+    );
+    this.contextMenuX = position.x;
+    this.contextMenuY = position.y;
+  }
 
-  private executeContextMenuPaste(): void { throw new Error('Pending patch implementation'); }
+  private resolveContextMenuPosition(rawX: number, rawY: number, itemCount: number): ContextMenuPosition {
+    const menuWidth = this.getContextMenuWidth();
+    const maxMenuHeight = this.getContextMenuMaxHeight();
+    const menuHeight = Math.min(maxMenuHeight, itemCount * 40 + 16);
+    const width = Math.max(1, this.webContentWidth);
+    const height = Math.max(1, this.webContentHeight);
+    const maxX = Math.max(8, width - menuWidth - 8);
+    const maxY = Math.max(8, height - menuHeight - 8);
+    const preferredX = rawX + menuWidth <= width - 8 ? rawX : rawX - menuWidth;
+    const preferredY = rawY + menuHeight <= height - 8 ? rawY : rawY - menuHeight;
+    return {
+      x: Math.max(8, Math.min(preferredX, maxX)),
+      y: Math.max(8, Math.min(preferredY, maxY)),
+    };
+  }
 
-  private createTabContextMenuHandler(tabId: TabId): (event: OnContextMenuShowEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private getContextMenuWidth(): number {
+    return Math.max(1, Math.min(248, this.webContentWidth - 16));
+  }
 
-  private createTabContextMenuHideHandler(tabId: TabId): () => void { throw new Error('Pending patch implementation'); }
+  private getContextMenuMaxHeight(): number {
+    return Math.max(1, Math.min(420, this.webContentHeight - 16));
+  }
 
-  private handleTabContextMenuShow(tabId: TabId, runtime: WebRuntime, event: OnContextMenuShowEvent): boolean { throw new Error('Pending patch implementation'); }
+  private clearContextMenuState(): void {
+    this.pendingContextMenu = null;
+    this.contextMenuItems = [];
+    this.showContextMenu = false;
+  }
 
-  private handleContextMenuDismiss(): void { throw new Error('Pending patch implementation'); }
+  private closeContextMenu(closeKernel: boolean = true): void {
+    const pending = this.pendingContextMenu;
+    this.clearContextMenuState();
+    if (closeKernel && pending) {
+      try {
+        pending.result.closeContextMenu();
+      } catch (_) {
+      }
+    }
+  }
 
-  private navigateContextLinkInNewTab(url: string): void { throw new Error('Pending patch implementation'); }
+  private executeContextMenuResult(operation: (result: WebContextMenuResult) => void): void {
+    const pending = this.pendingContextMenu;
+    this.clearContextMenuState();
+    if (!pending) {
+      return;
+    }
+    try {
+      operation(pending.result);
+    } catch (_) {
+      try {
+        pending.result.closeContextMenu();
+      } catch (_) {
+      }
+    }
+  }
 
-  private handleContextMenuSelect(item: BrowserContextMenuItem): void { throw new Error('Pending patch implementation'); }
+  private executeContextMenuPaste(): void {
+    const pending = this.pendingContextMenu;
+    this.clearContextMenuState();
+    if (!pending) {
+      return;
+    }
+    this.permissionService.ensureForPasteboard(this.getUIContext().getHostContext())
+      .then((granted: boolean) => {
+        try {
+          if (granted) {
+            pending.result.paste();
+          } else {
+            pending.result.closeContextMenu();
+          }
+        } catch (_) {
+        }
+      })
+      .catch(() => {
+        try {
+          pending.result.closeContextMenu();
+        } catch (_) {
+        }
+      });
+  }
 
-  private isActiveTabId(tabId: TabId): boolean { throw new Error('Pending patch implementation'); }
+  private createTabContextMenuHandler(tabId: TabId): (event: OnContextMenuShowEvent) => boolean {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnContextMenuShowEvent): boolean => {
+      if (!runtime) {
+        return false;
+      }
+      return this.handleTabContextMenuShow(tabId, runtime, event);
+    };
+  }
 
-  private getControllerForTab(tabId: TabId): webview.WebviewController { throw new Error('Pending patch implementation'); }
+  private createTabContextMenuHideHandler(tabId: TabId): () => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (): void => {
+      if (runtime && this.isCurrentTabRuntime(tabId, runtime)) {
+        this.closeContextMenu(false);
+      }
+    };
+  }
 
-  private isCurrentTabRuntime(tabId: TabId, runtime: WebRuntime): boolean { throw new Error('Pending patch implementation'); }
+  private handleTabContextMenuShow(tabId: TabId, runtime: WebRuntime, event: OnContextMenuShowEvent): boolean {
+    if (!this.isCurrentTabRuntime(tabId, runtime) || !this.isActiveTabId(tabId) || this.showHome) {
+      return false;
+    }
+    const sourceType = this.readContextMenuNumber(() => event.param.getSourceType());
+    const pointerPosition = sourceType === 1 ? this.webPointerPositionByTabId.get(String(tabId)) : undefined;
+    const rawX = pointerPosition?.x ?? this.readContextMenuNumber(() => event.param.x());
+    const rawY = pointerPosition?.y ?? this.readContextMenuNumber(() => event.param.y());
+    if (rawX < 0 || rawY < 0) {
+      return false;
+    }
+    const currentContextMenu = this.pendingContextMenu;
+    if (this.showContextMenu && currentContextMenu &&
+      currentContextMenu.tabId === String(tabId) && currentContextMenu.result === event.result) {
+      return true;
+    }
 
-  private createTabScaleChangeHandler(tabId: TabId): (event: OnScaleChangeEvent) => void { throw new Error('Pending patch implementation'); }
+    this.closeContextMenu();
+    const resolved = this.buildContextMenuItems(tabId, event.param);
+    if (resolved.items.length === 0) {
+      return false;
+    }
+    this.pendingContextMenu = {
+      tabId: String(tabId),
+      // The result belongs to the current native context-menu invocation and
+      // must stay paired with the tab that created it.
+      result: event.result,
+      linkUrl: resolved.linkUrl,
+      sourceUrl: resolved.sourceUrl,
+      selectionText: resolved.selectionText,
+    };
+    this.contextMenuTriggerX = rawX;
+    this.contextMenuTriggerY = rawY;
+    const position = this.resolveContextMenuPosition(rawX, rawY, resolved.items.length);
+    this.contextMenuItems = resolved.items;
+    this.contextMenuX = position.x;
+    this.contextMenuY = position.y;
+    this.showContextMenu = true;
+    return true;
+  }
 
-  private createTabMouseHandler(tabId: TabId): (event: MouseEvent) => void { throw new Error('Pending patch implementation'); }
+  private handleContextMenuDismiss(): void {
+    this.closeContextMenu();
+  }
 
-  private createTabDownloadHandler(tabId: TabId): (event: OnDownloadStartEvent) => void { throw new Error('Pending patch implementation'); }
+  private navigateContextLinkInNewTab(url: string): void {
+    if (url.length === 0) {
+      return;
+    }
+    const nextState = this.viewModel.newTab(this.viewState.isPrivate);
+    this.applyViewState(nextState, false);
+    this.handleAddressSubmit(url);
+  }
 
-  private createTabLoadInterceptHandler(tabId: TabId): (event: OnLoadInterceptEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private handleContextMenuSelect(item: BrowserContextMenuItem): void {
+    const pending = this.pendingContextMenu;
+    if (!pending || !this.isActiveTabId(pending.tabId as TabId)) {
+      this.closeContextMenu();
+      return;
+    }
 
-  private createTabGeolocationHandler(tabId: TabId): (event: OnGeolocationShowEvent) => void { throw new Error('Pending patch implementation'); }
+    switch (item.id) {
+      case 'cut':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.cut());
+        return;
+      case 'copy':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.copy());
+        return;
+      case 'paste':
+        this.executeContextMenuPaste();
+        return;
+      case 'select_all':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.selectAll());
+        return;
+      case 'copy_image':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.copyImage());
+        return;
+      case 'save_image': {
+        const imageUrl = pending.sourceUrl || pending.linkUrl;
+        const tab = this.findTab(pending.tabId as TabId);
+        hilog.info(FAVICON_LOG_DOMAIN, DOWNLOAD_LOG_TAG,
+          'IMAGE_MENU_SELECTED tab=%{public}s sourceLength=%{public}d linkLength=%{public}d pageLength=%{public}d',
+          String(pending.tabId), pending.sourceUrl.length, pending.linkUrl.length,
+          tab?.url.length ?? 0);
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        if (imageUrl.length > 0 && tab) {
+          // Keep image saving on the managed HTTP path. Calling ArkWeb
+          // startDownload() loses the page request context and its async
+          // failures bypass the image fallback service.
+          void this.startImageDownload(imageUrl, tab).catch(() => {
+          });
+        }
+        return;
+      }
+      case 'copy_link':
+        this.executeContextMenuResult((result: WebContextMenuResult) => {
+          this.clipboardService.copyText(pending.linkUrl);
+          result.closeContextMenu();
+        });
+        return;
+      case 'copy_image_url':
+        this.executeContextMenuResult((result: WebContextMenuResult) => {
+          this.clipboardService.copyText(pending.sourceUrl || pending.linkUrl);
+          result.closeContextMenu();
+        });
+        return;
+      case 'copy_page_address':
+        this.executeContextMenuResult((result: WebContextMenuResult) => {
+          const tab = this.findTab(pending.tabId as TabId);
+          if (tab) {
+            this.clipboardService.copyText(tab.url);
+          }
+          result.closeContextMenu();
+        });
+        return;
+      case 'open_link_new_tab': {
+        const url = pending.linkUrl;
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        this.navigateContextLinkInNewTab(url);
+        return;
+      }
+      case 'open_link_current_tab':
+      case 'open_image': {
+        const url = item.id === 'open_image' ? (pending.sourceUrl || pending.linkUrl) : pending.linkUrl;
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        this.handleAddressSubmit(url);
+        return;
+      }
+      case 'search_selection': {
+        const text = pending.selectionText;
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        this.handleAddressSubmit(text);
+        return;
+      }
+      case 'back':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        this.handleBack();
+        return;
+      case 'forward':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        this.handleForward();
+        return;
+      case 'reload':
+        this.executeContextMenuResult((result: WebContextMenuResult) => result.closeContextMenu());
+        this.handleReload();
+        return;
+      default:
+        this.closeContextMenu();
+    }
+  }
 
-  private createTabPermissionHandler(tabId: TabId): (event: OnPermissionRequestEvent) => void { throw new Error('Pending patch implementation'); }
+  private isActiveTabId(tabId: TabId): boolean {
+    return this.viewState.activeTabId === String(tabId);
+  }
 
-  private createTabControllerAttachedHandler(tabId: TabId): () => void { throw new Error('Pending patch implementation'); }
+  private getControllerForTab(tabId: TabId): webview.WebviewController {
+    return this.ensureRuntimeForTab(tabId).controller;
+  }
 
-  private createTabDisappearHandler(tabId: TabId): () => void { throw new Error('Pending patch implementation'); }
+  private isCurrentTabRuntime(tabId: TabId, runtime: WebRuntime): boolean {
+    return this.findTab(tabId) !== null && this.webViewManager.get(tabId) === runtime;
+  }
 
-  private createTabPageBeginHandler(tabId: TabId): (event: OnPageBeginEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabScaleChangeHandler(tabId: TabId): (event: OnScaleChangeEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnScaleChangeEvent): void => {
+      if (runtime) {
+        this.handleTabScaleChange(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabPageEndHandler(tabId: TabId): (event: OnPageEndEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabMouseHandler(tabId: TabId): (event: MouseEvent) => void {
+    return (event: MouseEvent): void => {
+      if (event.button !== MouseButton.Right) {
+        return;
+      }
+      const x = Number(event.x);
+      const y = Number(event.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+        return;
+      }
+      this.webPointerPositionByTabId.set(String(tabId), { x, y });
+    };
+  }
 
-  private createTabAudioStateChangedHandler(tabId: TabId): (event: OnAudioStateChangedEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabDownloadHandler(tabId: TabId): (event: OnDownloadStartEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnDownloadStartEvent): void => {
+      if (runtime) {
+        void this.handleDownloadStart(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabHistoryUpdateHandler(tabId: TabId): (details: LoadCommittedDetails) => void { throw new Error('Pending patch implementation'); }
+  private createTabLoadInterceptHandler(tabId: TabId): (event: OnLoadInterceptEvent) => boolean {
+    return (event: OnLoadInterceptEvent): boolean => {
+      let requestUrl = '';
+      try {
+        requestUrl = event.data.getRequestUrl();
+      } catch (_) {
+        return false;
+      }
+      if (!isExternalAppSchemeUrl(requestUrl)) {
+        return false;
+      }
+      hilog.info(FAVICON_LOG_DOMAIN, NAVIGATION_LOG_TAG,
+        'EXTERNAL_SCHEME_BLOCKED tab=%{public}s scheme=%{public}s',
+        String(tabId), extractUrlScheme(requestUrl));
+      return true;
+    };
+  }
 
-  private createTabTitleHandler(tabId: TabId): (event: OnTitleReceiveEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabGeolocationHandler(tabId: TabId): (event: OnGeolocationShowEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnGeolocationShowEvent): void => {
+      if (!runtime) {
+        event.geolocation.invoke(event.origin, false, false);
+        return;
+      }
+      this.handleGeolocationShow(tabId, runtime, event).catch(() => {
+        event.geolocation.invoke(event.origin, false, false);
+      });
+    };
+  }
 
-  private createTabFaviconHandler(tabId: TabId): (event: OnFaviconReceivedEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabPermissionHandler(tabId: TabId): (event: OnPermissionRequestEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnPermissionRequestEvent): void => {
+      if (!runtime) {
+        event.request.deny();
+        return;
+      }
+      this.handleProtectedPermissionRequest(tabId, runtime, event).catch(() => {
+        event.request.deny();
+      });
+    };
+  }
 
-  private createTabAlertHandler(tabId: TabId): (event: OnAlertEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private createTabControllerAttachedHandler(tabId: TabId): () => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (): void => {
+      if (runtime) {
+        this.handleTabControllerAttached(tabId, runtime);
+      }
+    };
+  }
 
-  private createTabConfirmHandler(tabId: TabId): (event: OnConfirmEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private createTabDisappearHandler(tabId: TabId): () => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (): void => {
+      if (runtime) {
+        this.handleTabWebDisappear(tabId, runtime);
+      }
+    };
+  }
 
-  private createTabPromptHandler(tabId: TabId): (event: OnPromptEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private createTabPageBeginHandler(tabId: TabId): (event: OnPageBeginEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnPageBeginEvent): void => {
+      if (runtime) {
+        this.handleTabPageBegin(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabBeforeUnloadHandler(tabId: TabId): (event: OnBeforeUnloadEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private createTabPageEndHandler(tabId: TabId): (event: OnPageEndEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnPageEndEvent): void => {
+      if (runtime) {
+        this.handleTabPageEnd(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabConsoleHandler(tabId: TabId): (event: OnConsoleEvent) => boolean { throw new Error('Pending patch implementation'); }
+  private createTabAudioStateChangedHandler(tabId: TabId): (event: OnAudioStateChangedEvent) => void {
+    return (event: OnAudioStateChangedEvent): void => {
+      this.handleTabAudioStateChanged(tabId, event);
+    };
+  }
+
+  private createTabHistoryUpdateHandler(tabId: TabId): (details: LoadCommittedDetails) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (details: LoadCommittedDetails): void => {
+      if (runtime) {
+        this.handleTabHistoryUpdate(tabId, runtime, details);
+      }
+    };
+  }
+
+  private createTabTitleHandler(tabId: TabId): (event: OnTitleReceiveEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnTitleReceiveEvent): void => {
+      if (runtime) {
+        this.handleTabTitleReceive(tabId, runtime, event);
+      }
+    };
+  }
+
+  private createTabFaviconHandler(tabId: TabId): (event: OnFaviconReceivedEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnFaviconReceivedEvent): void => {
+      if (runtime) {
+        this.handleTabFaviconReceived(tabId, runtime, event);
+      }
+    };
+  }
+
+  private createTabAlertHandler(tabId: TabId): (event: OnAlertEvent) => boolean {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnAlertEvent): boolean => {
+      if (!runtime) {
+        event.result.handleCancel();
+        return false;
+      }
+      return this.openJavaScriptDialog(tabId, runtime, 'alert', event.url, event.message, '', event.result);
+    };
+  }
+
+  private createTabConfirmHandler(tabId: TabId): (event: OnConfirmEvent) => boolean {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnConfirmEvent): boolean => {
+      if (!runtime) {
+        event.result.handleCancel();
+        return false;
+      }
+      return this.openJavaScriptDialog(tabId, runtime, 'confirm', event.url, event.message, '', event.result);
+    };
+  }
+
+  private createTabPromptHandler(tabId: TabId): (event: OnPromptEvent) => boolean {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnPromptEvent): boolean => {
+      if (!runtime) {
+        event.result.handleCancel();
+        return false;
+      }
+      return this.openJavaScriptDialog(tabId, runtime, 'prompt', event.url, event.message, event.value, event.result);
+    };
+  }
+
+  private createTabBeforeUnloadHandler(tabId: TabId): (event: OnBeforeUnloadEvent) => boolean {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnBeforeUnloadEvent): boolean => {
+      if (!runtime) {
+        event.result.handleCancel();
+        return false;
+      }
+      return this.openJavaScriptDialog(tabId, runtime, 'beforeunload', event.url, event.message, '', event.result);
+    };
+  }
+
+  private createTabConsoleHandler(tabId: TabId): (event: OnConsoleEvent) => boolean {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnConsoleEvent): boolean => {
+      if (!runtime || !this.isCurrentTabRuntime(tabId, runtime)) {
+        return false;
+      }
+      try {
+        const message = event.message;
+        hilog.info(FAVICON_LOG_DOMAIN, 'WebConsole',
+          'tab=%{public}s level=%{public}s source=%{public}s line=%{public}d message=%{public}s',
+          String(tabId), String(message.getMessageLevel()), message.getSourceId(),
+          message.getLineNumber(), message.getMessage());
+      } catch (_) {
+        hilog.info(FAVICON_LOG_DOMAIN, 'WebConsole', 'tab=%{public}s message=unavailable', String(tabId));
+      }
+      // false keeps the platform's normal console handling; this callback is
+      // observational and must never suppress page diagnostics.
+      return false;
+    };
+  }
 
   /**
    * Handles window.open()/target=_blank without letting ArkWeb block the
@@ -4460,36 +5814,265 @@ export struct BrowserPage {
    * Requests with no user gesture are blocked by default to match
    * popup-blocking UX.
    */
-  private createTabWindowNewHandler(tabId: TabId): (event: OnWindowNewEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabWindowNewHandler(tabId: TabId): (event: OnWindowNewEvent) => void {
+    return (event: OnWindowNewEvent): void => {
+      this.handleTabWindowNewRequest(tabId, event);
+    };
+  }
 
-  private handleTabWindowNewRequest(tabId: TabId, event: OnWindowNewEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabWindowNewRequest(tabId: TabId, event: OnWindowNewEvent): void {
+    const runtime = this.webViewManager.get(tabId);
+    const sourceTab = this.findTab(tabId);
+    const targetUrl = (event.targetUrl || '').trim();
+    const resolvedTargetUrl = targetUrl.length > 0 ? targetUrl : 'about:blank';
+    const runtimeValid = runtime !== null && this.isCurrentTabRuntime(tabId, runtime);
+    hilog.info(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG,
+      'REQUEST tab=%{public}s target=%{public}s isAlert=%{public}s user=%{public}s runtime=%{public}s',
+      String(tabId), resolvedTargetUrl, String(event.isAlert), String(event.isUserTrigger), String(runtimeValid));
 
-  private createTabWindowExitHandler(tabId: TabId): () => void { throw new Error('Pending patch implementation'); }
+    if (!runtimeValid || !sourceTab) {
+      this.cancelWebWindow(event.handler, 'invalid_request');
+      return;
+    }
+    if (!event.isUserTrigger) {
+      this.cancelWebWindow(event.handler, 'popup_blocked_no_user_gesture');
+      return;
+    }
+    if (event.isAlert) {
+      // 对话框式 window.open（带 width/height 特征，如微信扫码登录）。
+      // 官方模式：在回调内同步创建全新 controller 并交给内核（此时弹窗 Web
+      // 还不存在），随后把 controller 经 WindowService 注册表交给弹窗窗口的
+      // Web 组件挂载，内核随组件挂载完成 window.open 的导航转移。
+      const popupController = new webview.WebviewController();
+      try {
+        event.handler.setWebController(popupController);
+      } catch (_) {
+        this.cancelWebWindow(event.handler, 'popup_bind_failed');
+        return;
+      }
+      const popupTitle = this.getPopupWindowTitle(resolvedTargetUrl);
+      this.windowManager.openPopupWindow(this.getUIContext(), resolvedTargetUrl, popupTitle,
+        popupController, this.uaManager.getUserAgent(this.selectedUaMode))
+        .then(() => hilog.info(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG,
+          'OPENED_POPUP_WINDOW sourceTab=%{public}s target=%{public}s', String(tabId), resolvedTargetUrl))
+        .catch(() => {
+          // 弹窗窗口创建失败：handler 已消费无法取消，退回普通窗口直接加载
+          // 目标 URL，保证登录类流程不至于完全不可用。
+          this.windowManager.openNormalWindow(this.getUIContext(), resolvedTargetUrl)
+            .then(() => hilog.info(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG,
+              'OPENED_NORMAL_WINDOW sourceTab=%{public}s target=%{public}s', String(tabId), resolvedTargetUrl))
+            .catch(() => {
+              this.showOperationToast('无法打开网页弹窗');
+              hilog.error(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG,
+                'OPEN_NORMAL_WINDOW_FAILED sourceTab=%{public}s target=%{public}s', String(tabId), resolvedTargetUrl);
+            });
+        });
+      return;
+    }
 
-  private cancelWebWindow(handler: ControllerHandler, reason: string): void { throw new Error('Pending patch implementation'); }
+    const nextState = this.viewModel.newTabWithUrl(resolvedTargetUrl, sourceTab.isPrivate);
+    this.closeTransientOverlays();
+    this.applyViewState(nextState, true);
+    const newTabId = nextState.activeTabId as TabId;
+    const newRuntime = this.ensureRuntimeForTab(newTabId);
+    try {
+      event.handler.setWebController(newRuntime.controller);
+      this.webOpenedTabIds.add(String(newTabId));
+        hilog.info(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG,
+          'OPENED_NEW_TAB sourceTab=%{public}s newTab=%{public}s target=%{public}s runtimeRevision=%{public}d',
+        String(tabId), String(newTabId), resolvedTargetUrl, newRuntime.revision);
+    } catch (_) {
+      this.webViewManager.destroy(newTabId);
+      this.showOperationToast('无法打开新标签页');
+      this.cancelWebWindow(event.handler, 'set_controller_failed');
+      hilog.error(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG,
+        'SET_CONTROLLER_FAILED sourceTab=%{public}s newTab=%{public}s target=%{public}s',
+        String(tabId), String(newTabId), resolvedTargetUrl);
+    }
+  }
 
-  private getPopupWindowTitle(targetUrl: string): string { throw new Error('Pending patch implementation'); }
+  private createTabWindowExitHandler(tabId: TabId): () => void {
+    return (): void => {
+      const key = String(tabId);
+      if (!this.webOpenedTabIds.has(key)) {
+        return;
+      }
+      this.webOpenedTabIds.delete(key);
+      hilog.info(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG, 'WINDOW_EXIT_CLOSE_TAB tab=%{public}s', key);
+      this.handleTabClose(tabId);
+    };
+  }
+
+  private cancelWebWindow(handler: ControllerHandler, reason: string): void {
+    try {
+      // ArkWeb documents null as the cancellation signal. The current ArkTS
+      // declaration is non-nullable, so use the bottom type to preserve the
+      // native null value without introducing an any/unknown cast.
+      handler.setWebController(null as never);
+      hilog.info(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG, 'CANCEL reason=%{public}s', reason);
+    } catch (_) {
+      hilog.error(FAVICON_LOG_DOMAIN, WEB_WINDOW_LOG_TAG, 'CANCEL_FAILED reason=%{public}s', reason);
+    }
+  }
+
+  private getPopupWindowTitle(targetUrl: string): string {
+    const url = targetUrl.trim();
+    if (url.length === 0 || url === 'about:blank') {
+      return '网页弹窗';
+    }
+    try {
+      const hostPattern = new RegExp('^[a-z][a-z0-9+.-]*://([^/?#]+)', 'i');
+      const match = hostPattern.exec(url);
+      if (match && match.length > 1 && match[1]) {
+        return match[1];
+      }
+    } catch (_) {
+    }
+    return '网页弹窗';
+  }
 
   private openJavaScriptDialog(tabId: TabId, runtime: WebRuntime, kind: JavaScriptDialogKind,
-    url: string, message: string, defaultValue: string, result: JsResult): boolean { throw new Error('Pending patch implementation'); }
+    url: string, message: string, defaultValue: string, result: JsResult): boolean {
+    if (!this.isCurrentTabRuntime(tabId, runtime)) {
+      result.handleCancel();
+      return false;
+    }
+    // ArkWeb expects the callback to synchronously opt into application UI.
+    // If a page races two dialogs, resolve the previous one conservatively.
+    if (this.pendingJavaScriptDialog) {
+      this.pendingJavaScriptDialog.result.handleCancel();
+    }
+    this.pendingJavaScriptDialog = {
+      tabId: String(tabId),
+      runtimeRevision: runtime.revision,
+      kind: kind,
+      url: url || this.findTab(tabId)?.url || '',
+      message: message || '',
+      defaultValue: defaultValue || '',
+      result: result,
+    };
+    this.javaScriptDialogKind = kind;
+    this.javaScriptDialogMessage = message || '';
+    this.javaScriptDialogDefaultValue = defaultValue || '';
+    this.javaScriptDialogInputValue = defaultValue || '';
+    this.javaScriptDialogUrl = url || this.findTab(tabId)?.url || '';
+    this.showJavaScriptDialog = true;
+    hilog.info(FAVICON_LOG_DOMAIN, WEB_DIALOG_LOG_TAG, 'OPEN kind=%{public}s tab=%{public}s url=%{public}s',
+      kind, String(tabId), this.javaScriptDialogUrl);
+    return true;
+  }
 
-  private resolveJavaScriptDialog(confirmed: boolean): void { throw new Error('Pending patch implementation'); }
+  private resolveJavaScriptDialog(confirmed: boolean): void {
+    const pending = this.pendingJavaScriptDialog;
+    if (!pending) {
+      this.showJavaScriptDialog = false;
+      return;
+    }
+    this.pendingJavaScriptDialog = null;
+    this.showJavaScriptDialog = false;
+    const currentRuntime = this.webViewManager.get(pending.tabId);
+    const currentTab = this.findTab(pending.tabId);
+    const stillCurrent = currentTab !== null && currentRuntime !== null &&
+      currentRuntime.revision === pending.runtimeRevision;
+    if (!stillCurrent) {
+      pending.result.handleCancel();
+      return;
+    }
+    try {
+      if (!confirmed) {
+        pending.result.handleCancel();
+      } else if (pending.kind === 'prompt') {
+        pending.result.handlePromptConfirm(this.javaScriptDialogInputValue);
+      } else {
+        pending.result.handleConfirm();
+      }
+      hilog.info(FAVICON_LOG_DOMAIN, WEB_DIALOG_LOG_TAG,
+        'RESOLVE kind=%{public}s tab=%{public}s confirmed=%{public}s',
+        pending.kind, pending.tabId, String(confirmed));
+    } catch (error) {
+      hilog.error(FAVICON_LOG_DOMAIN, WEB_DIALOG_LOG_TAG, 'RESOLVE_FAILED kind=%{public}s tab=%{public}s',
+        pending.kind, pending.tabId);
+      try {
+        pending.result.handleCancel();
+      } catch (_) {
+      }
+    }
+  }
 
-  private createTabErrorHandler(tabId: TabId): (event: OnErrorReceiveEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabErrorHandler(tabId: TabId): (event: OnErrorReceiveEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnErrorReceiveEvent): void => {
+      if (runtime) {
+        this.handleTabLoadError(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabHttpErrorHandler(tabId: TabId): (event: OnHttpErrorReceiveEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabHttpErrorHandler(tabId: TabId): (event: OnHttpErrorReceiveEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnHttpErrorReceiveEvent): void => {
+      if (runtime) {
+        this.handleTabHttpError(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabSslErrorHandler(): (event: OnSslErrorEventReceiveEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabSslErrorHandler(): (event: OnSslErrorEventReceiveEvent) => void {
+    return (event: OnSslErrorEventReceiveEvent): void => {
+      // 证书错误（过期/自签/域不匹配等）直接放行，便于验证异常证书页面。
+      try {
+        event.handler.handleConfirm();
+      } catch (_) {
+      }
+    };
+  }
 
-  private createTabRenderProcessNotRespondingHandler(tabId: TabId): (data: RenderProcessNotRespondingData) => void { throw new Error('Pending patch implementation'); }
+  private createTabRenderProcessNotRespondingHandler(tabId: TabId): (data: RenderProcessNotRespondingData) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (data: RenderProcessNotRespondingData): void => {
+      if (runtime) {
+        this.handleTabRenderProcessNotResponding(tabId, runtime, data);
+      }
+    };
+  }
 
-  private createTabRenderProcessRespondingHandler(tabId: TabId): () => void { throw new Error('Pending patch implementation'); }
+  private createTabRenderProcessRespondingHandler(tabId: TabId): () => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (): void => {
+      if (runtime) {
+        this.handleTabRenderProcessResponding(tabId, runtime);
+      }
+    };
+  }
 
-  private createTabRenderExitedHandler(tabId: TabId): (event: OnRenderExitedEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabRenderExitedHandler(tabId: TabId): (event: OnRenderExitedEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnRenderExitedEvent): void => {
+      if (runtime) {
+        this.handleTabRenderExited(tabId, runtime, event);
+      }
+    };
+  }
 
-  private createTabSearchResultHandler(tabId: TabId): (event: OnSearchResultReceiveEvent) => void { throw new Error('Pending patch implementation'); }
+  private createTabSearchResultHandler(tabId: TabId): (event: OnSearchResultReceiveEvent) => void {
+    const runtime = this.webViewManager.get(tabId);
+    return (event: OnSearchResultReceiveEvent): void => {
+      if (runtime) {
+        this.handleFindSearchResult(tabId, runtime, event);
+      }
+    };
+  }
 
-  private handleTabScaleChange(tabId: TabId, runtime: WebRuntime, event: OnScaleChangeEvent): void { throw new Error('Pending patch implementation'); }
+  private handleTabScaleChange(tabId: TabId, runtime: WebRuntime, event: OnScaleChangeEvent): void {
+    if (!this.isCurrentTabRuntime(tabId, runtime) || !this.isActiveTabId(tabId)) {
+      return;
+    }
+    const nextScale = this.clampPageZoomPercent(event.newScale);
+    this.currentPageScalePercent = nextScale;
+    if (!this.showMainMenu) {
+      this.pageZoomPercent = nextScale;
+    }
+  }
 
   private handleTabPageBegin(tabId: TabId, runtime: WebRuntime, event: OnPageBeginEvent): void { throw new Error('Pending patch implementation'); }
 
