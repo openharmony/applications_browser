@@ -7826,6 +7826,405 @@ export struct BrowserPage {
   }
 
   build() {
-    Column() {}
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column() {
+        if (!this.isFullScreen) {
+          Column() {
+          Row() {
+            TabBar({
+              tabs: this.viewState.tabs,
+              activeTabId: this.viewState.activeTabId,
+              runtimeFavicons: this.runtimeTabFavicons,
+              onTabSelect: (tabId: TabId) => this.handleTabSelect(tabId),
+              onTabClose: (tabId: TabId) => this.handleTabClose(tabId),
+              onTabContextMenu: (tabId: TabId, index: number, position: TabContextMenuPosition) =>
+                this.handleTabContextMenu(tabId, index, position),
+              onTabToggleMute: (tabId: TabId) => this.handleTabMuteIconClick(tabId),
+              onNewTab: () => this.handleNewTab(),
+            })
+            .layoutWeight(1);
+          }
+          .width('100%')
+          .height(40)
+          .padding({ left: 4, right: this.titleButtonAreaWidth > 0 ? this.titleButtonAreaWidth + 6 : 10 })
+          .backgroundColor(this.getTabStripBackgroundColor());
+
+          Row({ space: 8 }) {
+            NavigationBar({
+              canGoBack: $navCanGoBack,
+              canGoForward: $navCanGoForward,
+              onBack: () => this.handleBack(),
+              onForward: () => this.handleForward(),
+              onReload: () => this.handleReload(),
+              onHome: () => this.handleHome(),
+            });
+
+            Row() {
+              AddressBar({
+                text: $addressText,
+                placeholder: '搜索或输入网址',
+                displayText: this.getAddressDisplayText(),
+                editing: this.isAddressEditing,
+                selectionRevision: this.addressSelectionRevision,
+                favoriteEnabled: this.canToggleCurrentPageBookmark(),
+                favoriteActive: this.currentPageBookmarked,
+                onChangeValue: (value: string) => this.handleAddressDraftChange(value),
+                onSubmitValue: (value: string) => this.handleAddressSubmit(value),
+                onStartEditing: () => this.startAddressEditing(),
+                onToggleFavorite: () => this.openBookmarkEditDialogForCurrentPage(),
+                onFavoriteAreaChanged: (rightX: number, bottomY: number) => {
+                  this.starAnchorRight = rightX;
+                  this.starAnchorBottom = bottomY;
+                },
+              })
+              .width('100%')
+              .height('100%');
+            }
+            .width(0)
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 160 })
+            .height(34);
+
+            Row({ space: 6 }) {
+              if (this.downloadIndicator.primaryState !== 'idle') {
+                DownloadStatusButton({
+                  icon: $r('app.media.home_download'),
+                  snapshot: this.downloadIndicator,
+                  onClickAction: () => this.openDownloadsManager(),
+                });
+              }
+              this.ActionIcon($r('app.media.settings_menu_bookmarks'), () => {
+                this.openBookmarksManager();
+              });
+              this.MainMenuTriggerIcon();
+            }
+            .padding({ right: 4 });
+          }
+          .width('100%')
+          .height(52)
+          .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+          .backgroundColor(this.getToolbarBackgroundColor())
+          .border({ width: { bottom: 1 }, color: this.getToolbarBorderColor() });
+
+          if (this.viewState.isPrivate) {
+            Row({ space: 10 }) {
+              Text('◐')
+                .fontSize(14)
+                .fontColor('#c4b5fd');
+
+              Text(
+                '无痕模式：不会保存浏览历史、Cookie、站点数据或表单输入；' +
+                '下载的文件和创建的书签仍会保留。'
+              )
+                .layoutWeight(1)
+                .fontSize(12)
+                .fontColor('#d7dce5')
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            .width('100%')
+            .height(42)
+            .padding({ left: 18, right: 18, top: 7, bottom: 7 })
+            .backgroundColor('#1b1f27')
+            .border({ width: { bottom: 1 }, color: '#343b48' });
+          }
+
+          if (this.showAddressSuggestions && this.addressSuggestions.length > 0) {
+            Row() {
+              AddressSuggestionPanel({
+                suggestions: this.addressSuggestions,
+                selectedSuggestionId: this.getSelectedAddressSuggestionId(),
+                maxPanelHeight: this.getAddressSuggestionMaxHeight(),
+                onSelectSuggestion: (suggestion: AddressSuggestion) => this.handleAddressSuggestionSelect(suggestion),
+              });
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .backgroundColor('#ffffff')
+            .border({ width: { bottom: 1 }, color: '#edf0f4' });
+          } else if (this.showBookmarkBar && this.bookmarkBarItems.length > 0) {
+            BookmarkBar({
+              bookmarks: this.bookmarkBarItems,
+              availableWidth: Math.max(0, this.viewportWidth - this.titleButtonAreaWidth - 20),
+              isPrivate: this.viewState.isPrivate,
+              resolveExternalDragSource: (): BookmarkItem | null => this.bookmarkFolderMenuDraggingItem,
+              onOpenBookmark: (bookmark: BookmarkItem) => this.openBookmarkBarItem(bookmark),
+              onOpenFolder: (folder: BookmarkItem, x: number, y: number) => this.showBookmarkFolderMenu(folder, x, y),
+              onBookmarkContextMenu: (bookmark: BookmarkItem, x: number, y: number) =>
+                this.showBookmarkBarContextMenu(bookmark, x, y),
+              onBookmarkBarContextMenu: (x: number, y: number) => this.showBookmarkBarContextMenu(null, x, y),
+              onBookmarkDrop: (source: BookmarkItem, target: BookmarkItem | null, targetIndex: number) =>
+                this.handleBookmarkBarDrop(source, target, targetIndex),
+            })
+            .width('100%')
+            .height(36)
+            .backgroundColor(this.getBookmarkBarBackgroundColor())
+            .border({ width: { bottom: 1 }, color: '#edf0f4' });
+          }
+          }
+          .width('100%');
+        }
+
+        Stack({ alignContent: Alignment.TopStart }) {
+          ForEach(this.viewState.tabs, (tab: Tab) => {
+            if (this.shouldRenderTabWeb(tab)) {
+              Column() {
+              Web({
+                src: '',
+                controller: this.ensureRuntimeForTab(tab.id).controller,
+                incognitoMode: tab.isPrivate
+              })
+                .zoomAccess(true)
+                  // The tab strip needs to know when a page starts or stops
+                  // playing media even while the page keeps itself muted, so the
+                  // monitor is injected before the document runs and reports
+                  // back through a per-tab proxy.
+                  .javaScriptProxy({
+                    object: this.ensureTabMediaBridge(tab.id),
+                    name: TAB_MEDIA_BRIDGE_NAME,
+                    methodList: [TAB_MEDIA_PLAYING_METHOD],
+                    controller: this.ensureRuntimeForTab(tab.id).controller,
+                  })
+                  .javaScriptProxy({
+                    object: this.ensureRuntimeForTab(tab.id).micBridge,
+                    name: TAB_MIC_BRIDGE_NAME,
+                    methodList: TAB_MIC_METHODS,
+                    controller: this.ensureRuntimeForTab(tab.id).controller,
+                  })
+                  .runJavaScriptOnDocumentStart(this.mediaMonitorScripts.concat(this.micGumScripts))
+                  .forceEnableZoom(true)
+                  .javaScriptAccess(this.appliedWebSettings.javaScriptAccess)
+                  .imageAccess(this.appliedWebSettings.imageAccess)
+                  .onlineImageAccess(this.appliedWebSettings.onlineImageAccess)
+                  .domStorageAccess(this.appliedWebSettings.domStorageAccess)
+                  .databaseAccess(this.appliedWebSettings.databaseAccess)
+                  // Keep viewport meta parsing enabled for all UA modes. In
+                  // mobile mode overview fitting is enabled so pages that do
+                  // not provide a viewport meta tag still scale as phones do.
+                  .metaViewport(true)
+                  .overviewModeAccess(this.selectedUaMode === 'mobile')
+                  .userAgent(this.uaManager.getUserAgent(this.selectedUaMode))
+                  .width('100%')
+                  .height('100%')
+                  .opacity(this.getTabWebOpacity(tab.id))
+                  .onMouse(this.createTabMouseHandler(tab.id))
+                  .onScaleChange(this.createTabScaleChangeHandler(tab.id))
+                  .onLoadIntercept(this.createTabLoadInterceptHandler(tab.id))
+                  .onGeolocationShow(this.createTabGeolocationHandler(tab.id))
+                  .onPermissionRequest(this.createTabPermissionHandler(tab.id))
+                  .onControllerAttached(this.createTabControllerAttachedHandler(tab.id))
+                  .onDisAppear(this.createTabDisappearHandler(tab.id))
+                  .onPageBegin(this.createTabPageBeginHandler(tab.id))
+                  .onPageEnd(this.createTabPageEndHandler(tab.id))
+                  .onAudioStateChanged(this.createTabAudioStateChangedHandler(tab.id))
+                  .onNavigationEntryCommitted(this.createTabHistoryUpdateHandler(tab.id))
+                  .onTitleReceive(this.createTabTitleHandler(tab.id))
+                  .onFaviconReceived(this.createTabFaviconHandler(tab.id))
+                  .onAlert(this.createTabAlertHandler(tab.id))
+                  .onConfirm(this.createTabConfirmHandler(tab.id))
+                  .onPrompt(this.createTabPromptHandler(tab.id))
+                  .onBeforeUnload(this.createTabBeforeUnloadHandler(tab.id))
+                  .onConsole(this.createTabConsoleHandler(tab.id))
+                  .multiWindowAccess(true)
+                  .onWindowNew(this.createTabWindowNewHandler(tab.id))
+                  .onWindowExit(this.createTabWindowExitHandler(tab.id))
+                  .onContextMenuShow(this.createTabContextMenuHandler(tab.id))
+                  .onContextMenuHide(this.createTabContextMenuHideHandler(tab.id))
+                  .onErrorReceive(this.createTabErrorHandler(tab.id))
+                  .onHttpErrorReceive(this.createTabHttpErrorHandler(tab.id))
+                  .onSslErrorEventReceive(this.createTabSslErrorHandler())
+                  .onRenderProcessNotResponding(this.createTabRenderProcessNotRespondingHandler(tab.id))
+                  .onRenderProcessResponding(this.createTabRenderProcessRespondingHandler(tab.id))
+                  .onRenderExited(this.createTabRenderExitedHandler(tab.id))
+                  .onSearchResultReceive(this.createTabSearchResultHandler(tab.id));
+              }
+              .width(this.getTabWebWidth(tab.id))
+              .height(this.getTabWebHeight(tab.id))
+              .zIndex(this.isActiveTabId(tab.id) ? 2 : 1);
+            }
+          }, (tab: Tab) => `${String(tab.id)}:${this.uaRenderRevision}`);
+
+          if (this.showHome) {
+            BrowserHome({
+              isPrivate: this.viewState.isPrivate,
+              onSubmit: (value: string) => this.navigateFromHome(value)
+            })
+            .width('100%')
+            .height('100%')
+            .zIndex(3);
+          }
+
+          if (!this.showHome && this.browserWebErrors.length > 0) {
+            ForEach(this.browserWebErrors.filter((error: BrowserWebErrorState) => {
+              return error.tabId === this.viewState.activeTabId;
+            }), (error: BrowserWebErrorState) => {
+              BrowserErrorPage({
+                error: error,
+                isPrivate: this.viewState.isPrivate,
+                canGoBack: this.navCanGoBack,
+                contentWidth: Math.max(280, Math.min(620, this.viewportWidth - 56)),
+                onRetry: () => this.reload(),
+                onBack: () => this.handleBack(),
+              })
+              .width('100%')
+              .height('100%')
+              .zIndex(4);
+            }, (error: BrowserWebErrorState) => `${error.tabId}:${error.occurredAt}`);
+          }
+
+          if (this.showContextMenu) {
+            this.ContextMenuOverlay();
+          }
+
+          if (this.isSettingsRouteActive()) {
+            // 设置页占用内容区，而不是覆盖整个窗口：
+            // 顶部壳（标签栏 / 地址栏 / 联想面板）与菜单浮层都保持在设置页之上，
+            // 因此设置页顶边正好落在地址栏底边，地址栏及其以上区域始终可见可用。
+            SettingsShellPage({
+              initialSectionId: this.getSettingsSectionForRoute(),
+              onBack: () => (this.route = AppRouter.browser),
+              onOpenUrl: (url: string) => {
+                this.pendingUrl = url;
+                this.route = AppRouter.browser;
+              },
+              onOpenUrlInNewTab: (url: string) => {
+                this.pendingNewTabUrl = url;
+                this.route = AppRouter.browser;
+              },
+              onOpenUrlInNewWindow: (url: string) => {
+                this.pendingNewWindowUrl = url;
+                this.route = AppRouter.browser;
+              },
+              onOpenUrlInPrivateWindow: (url: string) => {
+                this.pendingPrivateWindowUrl = url;
+                this.route = AppRouter.browser;
+              },
+            })
+              .width('100%')
+              .height('100%')
+              .backgroundColor('#ffffff')
+              .zIndex(6);
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .onAreaChange((_oldValue: Area, newValue: Area) => {
+          this.updateWebContentLayout(Number(newValue.width), Number(newValue.height));
+        })
+        .onClick(() => {
+          if (this.isAddressEditing || this.hasAddressSuggestions()) {
+            this.cancelAddressEditing();
+          }
+        });
+      }
+      .width('100%')
+      .height('100%');
+
+      if (this.showFindPanel) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#00000000')
+          .onClick(() => this.closeFindPanel());
+
+        Column() {
+          this.FindPanel();
+        }
+        .position({ x: this.getFindPanelAnchorX(), y: this.getFindPanelAnchorY() })
+        .onClick(() => {});
+      }
+
+      if (this.showTabSearch) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#22000000')
+          .onClick(() => this.closeTabSearch());
+
+        Column() {
+          this.TabSearchPanel();
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .padding({ top: this.isFullScreen ? 20 : 52 })
+        .onClick(() => {
+        });
+      }
+
+      if (this.showMainMenu) {
+        this.MainMenuOverlay();
+      }
+
+      if (this.showTabContextMenu) {
+        this.TabContextMenuOverlay();
+      }
+
+      if (this.showBookmarkContextMenu) {
+        this.BookmarkBarContextMenuOverlay();
+      }
+
+      if (this.bookmarkFolderMenuItems.length > 0) {
+        this.BookmarkFolderMenuOverlay();
+      }
+
+      if (this.showBookmarkEditDialog) {
+        this.BookmarkEditOverlay();
+      }
+
+      if (this.showBookmarkRenameDialog) {
+        this.BookmarkRenameOverlay();
+      }
+
+      if (this.showBookmarkDeleteDialog) {
+        this.BookmarkDeleteOverlay();
+      }
+
+      if (this.showPermissionDialog) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#33000000')
+          .onClick(() => {
+            if (!this.permissionDecisionPending) {
+              this.permissionManager.dismissActiveRequest();
+            }
+          });
+
+        Column() {
+          PermissionDialog({
+            request: this.permissionRequest,
+            pending: this.permissionDecisionPending,
+            dialogWidth: this.getPermissionDialogWidth(),
+            rememberChoice: $permissionRememberChoice,
+            onDecision: (result) => {
+              if (result.decision === 'allow') {
+                this.handlePermissionDialogDecision();
+              } else {
+                this.handlePermissionDialogCancel();
+              }
+            },
+          });
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .onClick(() => {});
+      }
+
+      if (this.showJavaScriptDialog) {
+        this.JavaScriptDialogOverlay();
+      }
+
+    }
+    .backgroundColor(this.getPageBackgroundColor())
+    .onAreaChange((_oldValue: Area, newValue: Area) => {
+      this.updateMainMenuLayout(Number(newValue.width), Number(newValue.height));
+    })
+    .focusable(true)
+    .defaultFocus(!this.isAddressEditing)
+    .onKeyEvent((event: KeyEvent): boolean => this.handleKeyEvent(event))
+    .width('100%')
+    .height('100%');
   }
 }
